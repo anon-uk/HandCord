@@ -1,3 +1,4 @@
+#include "utils/system_utils.h"
 #include "ui/settings_screen.h"
 #include "core/config.h"
 #include "core/i18n.h"
@@ -120,6 +121,23 @@ void SettingsScreen::onEnter() {
 	// APPEARANCE
 	allItems.push_back({TR("settings.section.appearance"), "", SettingItemType::SECTION_HEADER});
 
+	auto addToggle = [this](const char *key, bool enabled, void (Config::*set)(bool)) {
+		SettingItem item;
+		item.label = TR(key);
+		item.description = TR("settings.desc." + std::string(key).substr(9));
+		item.type = SettingItemType::TOGGLE;
+		item.value = enabled ? 1 : 0;
+		item.min = 0;
+		item.max = 1;
+		item.valueFormatter = [](int val) { return TR(val ? "common.enabled" : "common.disabled"); };
+		item.onUpdate = [set](int val) { (Config::getInstance().*set)(val != 0); };
+		allItems.push_back(std::move(item));
+	};
+	auto &cfg = Config::getInstance();
+	if (Utils::System::supportsWideTop()) {
+		addToggle("settings.wide_top", cfg.isWideTopEnabled(), &Config::setWideTopEnabled);
+	}
+
 	SettingItem theme;
 	theme.label = TR("settings.theme");
 	theme.description = TR("settings.desc.theme");
@@ -184,6 +202,9 @@ void SettingsScreen::onEnter() {
 
 	// CHAT
 	allItems.push_back({TR("settings.section.chat"), "", SettingItemType::SECTION_HEADER});
+
+	addToggle("settings.gif_autoplay", cfg.isGifAutoplayEnabled(), &Config::setGifAutoplayEnabled);
+	addToggle("settings.media_playback", cfg.isMediaPlaybackEnabled(), &Config::setMediaPlaybackEnabled);
 
 	SettingItem typing;
 	typing.label = TR("settings.typing_indicator");

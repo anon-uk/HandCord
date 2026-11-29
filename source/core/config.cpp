@@ -233,6 +233,15 @@ void Config::loadSettings() {
 			if (doc.HasMember("selected_theme_name") && doc["selected_theme_name"].IsString()) {
 				selectedThemeName = doc["selected_theme_name"].GetString();
 			}
+			if (doc.HasMember("wide_top") && doc["wide_top"].IsBool()) {
+				wideTop = doc["wide_top"].GetBool();
+			}
+			if (doc.HasMember("gif_autoplay") && doc["gif_autoplay"].IsBool()) {
+				gifAutoplay = doc["gif_autoplay"].GetBool();
+			}
+			if (doc.HasMember("media_playback") && doc["media_playback"].IsBool()) {
+				mediaPlayback = doc["media_playback"].GetBool();
+			}
 			if (doc.HasMember("show_avatars") && doc["show_avatars"].IsBool()) {
 				showAvatars = doc["show_avatars"].GetBool();
 			}
@@ -289,6 +298,12 @@ void Config::saveSettings() {
 	writer.Bool(customThemeEnabled);
 	writer.Key("selected_theme_name");
 	writer.String(selectedThemeName.c_str());
+	writer.Key("wide_top");
+	writer.Bool(wideTop);
+	writer.Key("gif_autoplay");
+	writer.Bool(gifAutoplay);
+	writer.Key("media_playback");
+	writer.Bool(mediaPlayback);
 	writer.Key("show_avatars");
 	writer.Bool(showAvatars);
 	writer.Key("show_server_icons");
@@ -359,6 +374,21 @@ void Config::setTypingIndicatorEnabled(bool enabled) {
 
 void Config::setNotificationSoundEnabled(bool enabled) {
 	notificationSound = enabled;
+	saveSettings();
+}
+
+void Config::setWideTopEnabled(bool enabled) {
+	wideTop = enabled;
+	saveSettings();
+}
+
+void Config::setGifAutoplayEnabled(bool enabled) {
+	gifAutoplay = enabled;
+	saveSettings();
+}
+
+void Config::setMediaPlaybackEnabled(bool enabled) {
+	mediaPlayback = enabled;
 	saveSettings();
 }
 

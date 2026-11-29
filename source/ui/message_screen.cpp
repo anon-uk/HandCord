@@ -14,6 +14,7 @@
 #include "ui/screen_manager.h"
 #include "utils/message_utils.h"
 #include "utils/gif_decoder.h"
+#include "utils/media_links.h"
 #include "utils/redraw.h"
 #include "utils/utf8_utils.h"
 #include <3ds.h>
@@ -37,10 +38,12 @@ EmbedLayout getEmbedLayout(const Discord::Embed &embed, float maxWidth) {
 	EmbedLayout l;
 	l.hasImage = !embed.image_url.empty();
 	l.hasThumbnail = !embed.thumbnail_url.empty();
-	l.hasMedia = l.hasImage || l.hasThumbnail || !embed.gif_url.empty();
+	l.hasMedia = l.hasImage || l.hasThumbnail || !embed.gif_url.empty() ||
+	             (embed.type == "gifv" && Utils::Media::trustedMediaHost(embed.video_url) &&
+	              Config::getInstance().isGifAutoplayEnabled());
 	l.isLargeThumbnail = (l.hasThumbnail && embed.thumbnail_width >= 160 &&
 	                      (float)embed.thumbnail_width > (float)embed.thumbnail_height * 1.2f);
-	l.isMedia = (embed.type == "image" || embed.type == "gifv" || embed.type == "video" || embed.type == "article" ||
+	l.isMedia = !embed.gif_url.empty() || (embed.type == "image" || embed.type == "gifv" || embed.type == "video" || embed.type == "article" ||
 	             l.isLargeThumbnail);
 	l.isSimpleMedia = l.isMedia && embed.title.empty() && embed.description.empty() && embed.fields.empty() &&
 	                  embed.author_name.empty() && l.hasMedia;
@@ -50,8 +53,20 @@ EmbedLayout getEmbedLayout(const Discord::Embed &embed, float maxWidth) {
 }
 
 std::string embedMediaUrl(const Discord::Embed &embed, const EmbedLayout &layout) {
-	const bool hasStill = layout.hasImage || layout.hasThumbnail;
-	if (!embed.gif_url.empty() && (!hasStill || !UI::ImageManager::getInstance().getImageInfo(embed.gif_url).failed)) {
+	auto &images = UI::ImageManager::getInstance();
+	const auto gif = images.getImageInfo(embed.gif_url);
+	const bool tryVideo = embed.type == "gifv" && Config::getInstance().isGifAutoplayEnabled() &&
+	                      Utils::Media::trustedMediaHost(embed.video_url);
+	if (!embed.gif_url.empty() && !gif.failed && (!gif.tex || gif.animation || !tryVideo)) {
+		return embed.gif_url;
+	}
+	if (tryVideo) {
+		const auto video = embed.video_url + "#tricord-gifv";
+		if (!images.getImageInfo(video).failed) {
+			return video;
+		}
+	}
+	if (gif.tex || (!layout.hasImage && !layout.hasThumbnail)) {
 		return embed.gif_url;
 	}
 	if (layout.hasImage) {
@@ -143,12 +158,13 @@ std::string attachmentUrl(const Discord::Attachment &attach) {
 }
 
 bool playableUrl(const std::string &url) {
-	return url.rfind("https://cdn.discordapp.com/", 0) == 0 ||
-	       url.rfind("https://media.discordapp.net/", 0) == 0 ||
-	       url.rfind("https://images-ext-1.discordapp.net/", 0) == 0 ||
-	       url.rfind("https://images-ext-2.discordapp.net/", 0) == 0 ||
-	       url.rfind("https://static.klipy.com/", 0) == 0 ||
-	       url.rfind("https://media.tenor.com/", 0) == 0;
+	return Utils::Media::trustedMediaHost(url);
+}
+
+bool playableEmbed(const Discord::Embed &embed) {
+	const auto kind = Utils::Media::classifyLink(embed.video_url);
+	return kind == Utils::Media::LinkKind::VIDEO || kind == Utils::Media::LinkKind::AUDIO ||
+	       ((embed.type == "video" || embed.type == "gifv" || embed.type == "audio") && playableUrl(embed.video_url));
 }
 
 void fitAttachment(const Discord::Attachment &attach, const ImageManager::ImageInfo &info, float maxWidth, float &drawW,
@@ -203,7 +219,8 @@ bool playableAttachment(const Discord::Attachment &attachment) {
 
 float attachmentHeight(const Discord::Attachment &attach, float maxWidth) {
 	if (!isImageAttachment(attach)) {
-		return 12.0f;
+		return !attach.spoiler && Config::getInstance().isMediaPlaybackEnabled() && playableAttachment(attach)
+		           ? 26.0f : 12.0f;
 	}
 	float drawW = 0.0f;
 	float drawH = 0.0f;
@@ -863,16 +880,7 @@ void MessageScreen::update() {
 				}
 			} else if (action == "PlayMedia") {
 				if (selectedIndex >= 0 && selectedIndex < (int)messages.size()) {
-					mediaItems = playableMedia(messages[selectedIndex]);
-					if (mediaItems.size() == 1) {
-						mediaPlayer = std::make_unique<MediaPlayer>(mediaItems[0].value, mediaItems[0].label,
-						                                            mediaItems[0].previewUrl);
-					} else if (!mediaItems.empty()) {
-						mediaMode = MediaMode::PLAYBACK;
-						mediaIndex = mediaFirst = keyRepeatTimer = 0;
-						mediaTapIndex = -1;
-						mediaStatus.clear();
-					}
+					openMessageMedia(messages[selectedIndex]);
 				}
 			} else if (action == "React") {
 				openEmojiPicker(false);
@@ -1168,7 +1176,7 @@ void MessageScreen::update() {
 					pollMode = true;
 					pollAnswerIndex = 0;
 					return;
-				} else if (enterComponentMode()) {
+				} else if (enterComponentMode() || openMessageMedia(msg)) {
 					return;
 				} else {
 					if (!selectedIsEphemeral()) {
@@ -1753,7 +1761,14 @@ float MessageScreen::drawAttachment(const Discord::Attachment &attach, float x, 
 
 	if (!isImageAttachment(attach)) {
 		const std::string name = hidden ? TR("message.spoiler") : attach.filename;
-		const bool canPlay = !hidden && playableAttachment(attach);
+		const bool canPlay = !hidden && Config::getInstance().isMediaPlaybackEnabled() && playableAttachment(attach);
+		if (canPlay && !attach.spoiler) {
+			drawRoundedRect(x, y, 0.5f, std::min(maxWidth, 290.0f), 22, 5, ScreenManager::colorEmbedMedia());
+			drawRichText(x + 6, y + 4, 0.51f, 0.4f, 0.4f, ScreenManager::colorText(),
+			             getTruncatedRichText("\uE000: " + TR("playback.play") + "  " + name,
+			                                  std::min(maxWidth, 290.0f) - 12, 0.4f, 0.4f));
+			return y + 26.0f;
+		}
 		const auto label = canPlay ? Core::I18n::format(TR("playback.attachment"), name)
 		                           : Core::I18n::format(TR("message.file"), name);
 		drawText(x, y, 0.5f, 0.35f, 0.35f, canPlay ? ScreenManager::colorLink() : ScreenManager::colorTextMuted(),
@@ -3972,6 +3987,9 @@ MessageScreen::KeyboardResult MessageScreen::runKeyboard(const std::string &hint
 
 std::vector<MessageScreen::MediaItem> MessageScreen::playableMedia(const Discord::Message &msg) const {
 	std::vector<MediaItem> items;
+	if (!Config::getInstance().isMediaPlaybackEnabled()) {
+		return items;
+	}
 	const bool revealed = revealedSpoilers.count(msg.id);
 	for (const auto &attachment : msg.attachments) {
 		if ((!attachment.spoiler || revealed) && playableAttachment(attachment)) {
@@ -3981,11 +3999,31 @@ std::vector<MessageScreen::MediaItem> MessageScreen::playableMedia(const Discord
 		}
 	}
 	for (const auto &embed : msg.embeds) {
-		if ((embed.type == "video" || embed.type == "gifv") && playableUrl(embed.video_url)) {
-			items.push_back({embed.title.empty() ? TR("playback.video") : embed.title, embed.video_url, {}, {}});
+		if (playableEmbed(embed) && std::none_of(items.begin(), items.end(), [&](const auto &item) {
+			    return item.value == embed.video_url || item.previewUrl == embed.video_url;
+		    })) {
+			items.push_back({embed.title.empty() ? TR("playback.open") : embed.title, embed.video_url, {}, {}});
 		}
 	}
 	return items;
+}
+
+bool MessageScreen::openMessageMedia(const Discord::Message &msg) {
+	auto items = playableMedia(msg);
+	if (items.empty()) {
+		return false;
+	}
+	if (items.size() == 1) {
+		const auto &item = items.front();
+		mediaPlayer = std::make_unique<MediaPlayer>(item.value, item.label, item.previewUrl);
+	} else {
+		mediaItems = std::move(items);
+		mediaMode = MediaMode::PLAYBACK;
+		mediaIndex = mediaFirst = keyRepeatTimer = 0;
+		mediaTapIndex = -1;
+		mediaStatus.clear();
+	}
+	return true;
 }
 
 void MessageScreen::showMessageOptions() {
@@ -4014,7 +4052,8 @@ void MessageScreen::showMessageOptions() {
 	};
 
 	bool canSend = client.canSendMessage(channelId);
-	if (!playableMedia(msg).empty()) {
+	const bool hasPlayableMedia = !playableMedia(msg).empty();
+	if (hasPlayableMedia) {
 		addOption("PlayMedia", "playback.play");
 	}
 
@@ -4035,7 +4074,7 @@ void MessageScreen::showMessageOptions() {
 	} else {
 		// A takes over the message once it has controls, so reacting needs another way in.
 		const auto controls = selectedControls();
-		if (std::any_of(controls.begin(), controls.end(),
+		if (hasPlayableMedia || std::any_of(controls.begin(), controls.end(),
 		                [this](const Discord::MessageControl *control) { return canUseControl(*control); })) {
 			addOption("React", "message.menu.react");
 		}
@@ -4599,7 +4638,7 @@ void MessageScreen::renderMenu() {
 
 float MessageScreen::calculateEmbedHeight(const Discord::Embed &embed, float maxWidth) {
 	std::string keyStr = embed.title + "|" + embed.description + "|" + embed.author_name + "|" + embed.image_url + "|" +
-	                     embed.thumbnail_url + "|" + embed.gif_url + "|" + embed.footer_text + "|" +
+	                     embed.thumbnail_url + "|" + embed.gif_url + "|" + embed.video_url + "|" + embed.footer_text + "|" +
 	                     std::to_string((int)maxWidth);
 	for (const auto &f : embed.fields) {
 		keyStr += "|" + f.name + "|" + f.value;
@@ -4682,6 +4721,9 @@ float MessageScreen::calculateEmbedHeight(const Discord::Embed &embed, float max
 		h += imgHeight + 4.0f;
 	}
 
+	if (Config::getInstance().isMediaPlaybackEnabled() && playableEmbed(embed)) {
+		h += 26.0f;
+	}
 	embedHeightCache[hashKey] = h;
 	return h;
 }
@@ -4854,6 +4896,12 @@ float MessageScreen::renderEmbed(const Discord::Embed &embed, float x, float y, 
 		currentY += 5.0f;
 	}
 
+	if (Config::getInstance().isMediaPlaybackEnabled() && playableEmbed(embed)) {
+		drawRoundedRect(x, currentY, 0.5f, 144, 21, 5, ScreenManager::colorEmbedMedia());
+		drawText(x + 6, currentY + 4, 0.51f, 0.4f, 0.4f, ScreenManager::colorText(),
+		         "\uE000: " + TR("playback.play"));
+		currentY += 26.0f;
+	}
 	return currentY - y;
 }
 void MessageScreen::renderReactionIcon() {

@@ -9,6 +9,7 @@
 #include "utils/image_utils.h"
 #include "utils/json_utils.h"
 #include "utils/message_utils.h"
+#include "utils/media_links.h"
 #include "utils/redraw.h"
 #include "utils/system_utils.h"
 #include "utils/sound_player.h"
@@ -2969,24 +2970,6 @@ Message DiscordClient::parseSingleMessage(const rapidjson::Value &d) {
 		}
 	}
 
-	// Discord can omit embeds for direct GIF links. Keep spoiler wrappers and mixed text untouched.
-	const bool directGif = Utils::Gif::hasGifPath(msg.content) &&
-	    (msg.content.rfind("https://static.klipy.com/", 0) == 0 ||
-	     msg.content.rfind("https://static2.klipy.com/", 0) == 0 ||
-	     msg.content.rfind("https://media.tenor.com/", 0) == 0 ||
-	     msg.content.rfind("https://cdn.discordapp.com/attachments/", 0) == 0 ||
-	     msg.content.rfind("https://media.discordapp.net/attachments/", 0) == 0);
-	if (msg.content.find_first_of(" \r\n\t<>|") == std::string::npos &&
-	    (directGif || msg.content.rfind("https://klipy.com/gifs/", 0) == 0)) {
-		if (msg.embeds.empty()) {
-			msg.embeds.emplace_back();
-		}
-		if (msg.embeds.size() == 1) {
-			auto &gif = msg.embeds.front();
-			gif.type = "gifv";
-			gif.gif_url = msg.content;
-		}
-	}
 
 	for (const auto &embed : msg.embeds) {
 		if (embed.type != "poll_result") {
@@ -3228,6 +3211,35 @@ Message DiscordClient::parseSingleMessage(const rapidjson::Value &d) {
 						msg.referencedAuthorColor = m.role_ids.empty() ? 0 : getRoleColor(guildId, m);
 					}
 				}
+			}
+		}
+	}
+
+	using Utils::Media::LinkKind;
+	// Direct media links can arrive as text only, including when surrounded by a caption.
+	constexpr int SUPPRESS_EMBEDS = 1 << 2;
+	if (msg.content.find("https://") != std::string::npos) {
+		for (const auto &link : Utils::Media::findLinks(msg.content)) {
+			const bool gif = link.kind == LinkKind::GIF;
+			if (gif && ((msg.flags & SUPPRESS_EMBEDS) || link.suppressPreview ||
+			            !Utils::Media::trustedMediaHost(link.url))) {
+				continue;
+			}
+			auto existing = std::find_if(msg.embeds.begin(), msg.embeds.end(), [&](const Embed &item) {
+				return item.url == link.url || item.video_url == link.url || item.image_url == link.url ||
+				       item.gif_url == link.url;
+			});
+			if (existing == msg.embeds.end()) {
+				Embed embed;
+				embed.url = link.url;
+				embed.type = gif ? "gifv" : link.kind == LinkKind::AUDIO ? "audio" : "video";
+				msg.embeds.push_back(std::move(embed));
+				existing = std::prev(msg.embeds.end());
+			}
+			if (gif) {
+				existing->gif_url = link.url;
+			} else if (existing->video_url.empty()) {
+				existing->video_url = link.url;
 			}
 		}
 	}

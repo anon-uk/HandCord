@@ -1,8 +1,10 @@
 #include "ui/image_manager.h"
+#include "core/config.h"
 #include "log.h"
 #include "network/network_manager.h"
 #include "utils/apng_decoder.h"
 #include "utils/gif_decoder.h"
+#include "utils/media_decoder.h"
 #include "utils/image_utils.h"
 #include "utils/lottie_player.h"
 #include "utils/redraw.h"
@@ -31,6 +33,13 @@ bool isDiscordMedia(const std::string &url) {
 	       url.find("media.discordapp.net") != std::string::npos || url.find("images-ext-") != std::string::npos;
 }
 
+constexpr const char *GIF_VIDEO_SUFFIX = "#tricord-gifv";
+
+bool isGifVideo(const std::string &url) {
+	constexpr size_t suffix = sizeof("#tricord-gifv") - 1;
+	return url.size() > suffix && url.compare(url.size() - suffix, suffix, GIF_VIDEO_SUFFIX) == 0;
+}
+
 bool isKlipyPage(const std::string &url) { return url.rfind("https://klipy.com/gifs/", 0) == 0; }
 
 std::string klipyGif(const std::string &html) {
@@ -55,6 +64,7 @@ bool isEmoji(const std::string &url) { return url.find("/emojis/") != std::strin
 } // namespace
 
 struct ImageManager::Animation {
+	Animation() = default;
 	explicit Animation(std::unique_ptr<Utils::Gif::Decoder> decoder) : gif(std::move(decoder)) {}
 	explicit Animation(std::unique_ptr<Utils::Apng::Decoder> decoder) : apng(std::move(decoder)) {}
 	explicit Animation(std::unique_ptr<Utils::Lottie::Player> player) : lottie(std::move(player)) {}
@@ -65,6 +75,10 @@ struct ImageManager::Animation {
 	}
 
 	int next() {
+		if (!clip.empty()) {
+			clipIndex = (clipIndex + 1) % clip.size();
+			return 125;
+		}
 		if (lottie) {
 			return lottie->next(minFrameMs());
 		}
@@ -75,11 +89,20 @@ struct ImageManager::Animation {
 		return shownMs;
 	}
 
-	const void *pixels() const { return lottie ? lottie->pixels() : gif ? gif->pixels() : apng->pixels(); }
-	size_t pixelBytes() const { return lottie ? lottie->pixelBytes() : gif ? gif->pixelBytes() : apng->pixelBytes(); }
-	size_t memoryBytes() const {
-		return lottie ? lottie->memoryBytes() : gif ? gif->memoryBytes() : apng->memoryBytes();
+	const void *pixels() const {
+		return !clip.empty() ? clip[clipIndex].get() : lottie ? lottie->pixels() : gif ? gif->pixels() : apng->pixels();
 	}
+	size_t pixelBytes() const {
+		return !clip.empty() ? clipBytes : lottie ? lottie->pixelBytes() : gif ? gif->pixelBytes() : apng->pixelBytes();
+	}
+	size_t memoryBytes() const {
+		return !clip.empty() ? clipBytes * clip.size() :
+		       lottie ? lottie->memoryBytes() : gif ? gif->memoryBytes() : apng->memoryBytes();
+	}
+
+	std::vector<std::unique_ptr<u32, decltype(&free)>> clip;
+	size_t clipBytes = 0;
+	size_t clipIndex = 0;
 
 	std::unique_ptr<Utils::Gif::Decoder> gif;
 	std::unique_ptr<Utils::Apng::Decoder> apng;
@@ -109,7 +132,7 @@ ImageManager::~ImageManager() {
 void ImageManager::init() {
 	if (!decoderThread.joinable()) {
 		stopDecoder = false;
-		decoderThread.start([this] { decoderWorker(); }, 3, 32 * 1024, true);
+		decoderThread.start([this] { decoderWorker(); }, 3, 192 * 1024, true);
 	}
 	if (!animationThread.joinable()) {
 		stopAnimation = false;
@@ -466,6 +489,15 @@ void ImageManager::prefetch(const std::string &url, int origW, int origH, Networ
 		    }
 	    };
 	auto &network = Network::NetworkManager::getInstance();
+	if (isGifVideo(url)) {
+		const auto source = url.substr(0, url.size() - strlen(GIF_VIDEO_SUFFIX));
+		Network::HttpRequest request{source, "GET", "", {}, 25, {}, 2 * 1024 * 1024};
+		if (!network.enqueue(std::move(request), priority, onImage)) {
+			Network::HttpResponse failed;
+			onImage(failed);
+		}
+		return;
+	}
 	if (!isKlipyPage(url)) {
 		if (animated && optimizedUrl != url) {
 			network.enqueue(optimizedUrl, "GET", "", priority,
@@ -601,6 +633,46 @@ void ImageManager::runOnDecoder(std::function<void()> job) {
 	decodeCv.notify_one();
 }
 
+std::shared_ptr<ImageManager::Animation> ImageManager::decodeGifVideo(const std::string &body,
+                                                                     Utils::Image::TiledData &tiled) {
+	auto animation = std::make_shared<Animation>();
+	int64_t nextFrame = 0;
+	Utils::Image::TiledData layout;
+	Utils::Media::decode(body, 1344 * 768, 96, [&](const uint8_t *pixels, int width, int height, int stride, int64_t pts) {
+		if (pts < nextFrame) {
+			return true;
+		}
+		if (animation->clip.size() >= 32) {
+			return false;
+		}
+		auto frame = Utils::Image::tileRgba(pixels, width, height, stride);
+		if (!frame.pixels) {
+			return false;
+		}
+		if (animation->clip.empty()) {
+			layout = frame;
+		} else if (frame.p2w != layout.p2w || frame.p2h != layout.p2h) {
+			free(frame.pixels);
+			return false;
+		}
+		animation->clip.emplace_back(frame.pixels, &free);
+		nextFrame = pts + 110;
+		return true;
+	}, {});
+	if (animation->clip.size() < 2) {
+		return nullptr;
+	}
+	tiled = layout;
+	tiled.pixels = static_cast<u32 *>(malloc(layout.vramSize));
+	if (!tiled.pixels) {
+		return nullptr;
+	}
+	memcpy(tiled.pixels, animation->clip.front().get(), layout.vramSize);
+	animation->clipBytes = layout.vramSize;
+	animation->dueAt = osGetTime() + 125;
+	return animation;
+}
+
 void ImageManager::decode(DecodeRequest &req) {
 	if (Utils::Lottie::hasLottiePath(req.url)) {
 		{
@@ -615,6 +687,8 @@ void ImageManager::decode(DecodeRequest &req) {
 	std::shared_ptr<Animation> animation;
 	if (Utils::Gif::isGif(req.body)) {
 		animation = decodeGif(std::move(req.body), tiled);
+	} else if (isGifVideo(req.url)) {
+		animation = decodeGifVideo(req.body, tiled);
 	} else if (Utils::Apng::isApng(req.body)) {
 		animation = decodeApng(std::move(req.body), req.animatedDim, tiled);
 	} else {
@@ -747,7 +821,8 @@ void ImageManager::uploadAnimationFrames() {
 }
 
 void ImageManager::markDrawn(const std::shared_ptr<Animation> &animation) {
-	if (!animation || animation->drawn) {
+	if (!animation || animation->drawn ||
+	    ((!animation->clip.empty() || animation->gif) && !Config::getInstance().isGifAutoplayEnabled())) {
 		return;
 	}
 	{

@@ -119,6 +119,13 @@ class Config {
 	bool isFileLoggingEnabled() const { return fileLoggingEnabled; }
 	void setFileLoggingEnabled(bool enabled);
 
+	bool isWideTopEnabled() const { return wideTop; }
+	void setWideTopEnabled(bool enabled);
+	bool isGifAutoplayEnabled() const { return gifAutoplay; }
+	void setGifAutoplayEnabled(bool enabled);
+	bool isMediaPlaybackEnabled() const { return mediaPlayback; }
+	void setMediaPlaybackEnabled(bool enabled);
+
 	bool isShowAvatarsEnabled() const { return showAvatars; }
 	void setShowAvatarsEnabled(bool enabled);
 	bool isShowServerIconsEnabled() const { return showServerIcons; }
@@ -155,6 +162,9 @@ class Config {
 	bool showAvatars;
 	bool showServerIcons;
 	bool showHiddenChannels;
+	bool wideTop = false;
+	bool gifAutoplay = true;
+	bool mediaPlayback = true;
 
 	int micVolume;
 	std::unordered_map<std::string, int> userVolumes;

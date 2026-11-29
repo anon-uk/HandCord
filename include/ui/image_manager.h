@@ -129,6 +129,7 @@ class ImageManager {
 	void freePendingLocked();
 	bool retryAsStill(const std::string &url, Network::RequestPriority priority);
 	std::shared_ptr<Animation> decodeGif(std::string body, Utils::Image::TiledData &tiled);
+	std::shared_ptr<Animation> decodeGifVideo(const std::string &body, Utils::Image::TiledData &tiled);
 	std::shared_ptr<Animation> decodeApng(std::string body, int maxDim, Utils::Image::TiledData &tiled);
 	void loadLottie(DecodeRequest &req);
 	void retire(std::unique_ptr<Utils::Lottie::Player> player);

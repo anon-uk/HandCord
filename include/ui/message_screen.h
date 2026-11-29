@@ -244,6 +244,7 @@ class MessageScreen : public Screen {
 	void uploadFile(const std::string &path, const std::string &name, std::unique_lock<std::recursive_mutex> &lock);
 	void finishUpload();
 	std::vector<MediaItem> playableMedia(const Discord::Message &msg) const;
+	bool openMessageMedia(const Discord::Message &msg);
 	std::unique_ptr<MediaPlayer> mediaPlayer;
 	void sendComposedMessage(const std::string &content, const Discord::Sticker *sticker = nullptr);
 

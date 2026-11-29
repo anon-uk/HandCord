@@ -1,3 +1,4 @@
+#include "utils/system_utils.h"
 #include "ui/screen_manager.h"
 #include "core/config.h"
 #include "core/i18n.h"
@@ -185,7 +186,12 @@ ScreenManager &ScreenManager::getInstance() {
 
 void ScreenManager::init() {
 	Config::getInstance().loadTheme();
+	gfxSetWide(Config::getInstance().isWideTopEnabled() && Utils::System::supportsWideTop());
 	topTarget = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
+	if (!topTarget && gfxIsWide()) {
+		gfxSetWide(false);
+		topTarget = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
+	}
 	bottomTarget = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
 
 	if (!textBuf) {

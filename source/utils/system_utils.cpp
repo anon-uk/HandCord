@@ -45,6 +45,8 @@ const std::string &getDeviceModelName() {
 	return name;
 }
 
+bool supportsWideTop() { return getDeviceModelName().find("2DS") == std::string::npos; }
+
 bool isNew3DS() {
 	static const bool isNew = [] {
 		bool value = false;
