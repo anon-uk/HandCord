@@ -200,6 +200,7 @@ void NetworkManager::startQueued() {
 
 void NetworkManager::finish(std::unique_ptr<Transfer> transfer, CURLcode result) {
 	HttpResponse &response = transfer->response;
+	response.bodyWriter = nullptr;
 	if (result == CURLE_OK) {
 		curl_easy_getinfo(transfer->easy, CURLINFO_RESPONSE_CODE, &response.statusCode);
 		response.success = response.statusCode >= 200 && response.statusCode < 300;

@@ -182,8 +182,7 @@ void fitAttachment(const Discord::Attachment &attach, const ImageManager::ImageI
 }
 
 bool playableAttachment(const Discord::Attachment &attachment) {
-	if (!playableUrl(attachment.url) ||
-	    (attachment.size > 0 && (size_t)attachment.size > MediaPlayer::downloadLimit())) {
+	if (!playableUrl(attachment.url) && !playableUrl(attachment.proxy_url)) {
 		return false;
 	}
 	if (attachment.content_type.rfind("audio/", 0) == 0 || attachment.content_type.rfind("video/", 0) == 0) {
@@ -866,7 +865,8 @@ void MessageScreen::update() {
 				if (selectedIndex >= 0 && selectedIndex < (int)messages.size()) {
 					mediaItems = playableMedia(messages[selectedIndex]);
 					if (mediaItems.size() == 1) {
-						mediaPlayer = std::make_unique<MediaPlayer>(mediaItems[0].value, mediaItems[0].label);
+						mediaPlayer = std::make_unique<MediaPlayer>(mediaItems[0].value, mediaItems[0].label,
+						                                            mediaItems[0].previewUrl);
 					} else if (!mediaItems.empty()) {
 						mediaMode = MediaMode::PLAYBACK;
 						mediaIndex = mediaFirst = keyRepeatTimer = 0;
@@ -3744,7 +3744,8 @@ void MessageScreen::selectMediaItem(const MediaItem &item, std::unique_lock<std:
 	case MediaMode::GIFS:
 		if (client.canSendMessage(channelId)) {
 			mediaMode = MediaMode::CLOSED;
-			sendComposedMessage(item.value);
+			// Share the GIF itself when search provides a downloadable rendition.
+			sendComposedMessage(item.previewUrl.empty() ? item.value : item.previewUrl);
 		} else {
 			ScreenManager::getInstance().showToast(TR("message.no_permission"));
 		}
@@ -3766,7 +3767,7 @@ void MessageScreen::selectMediaItem(const MediaItem &item, std::unique_lock<std:
 		break;
 	case MediaMode::PLAYBACK:
 		mediaMode = MediaMode::CLOSED;
-		mediaPlayer = std::make_unique<MediaPlayer>(item.value, item.label);
+		mediaPlayer = std::make_unique<MediaPlayer>(item.value, item.label, item.previewUrl);
 		break;
 	case MediaMode::CLOSED:
 		break;
@@ -3974,7 +3975,9 @@ std::vector<MessageScreen::MediaItem> MessageScreen::playableMedia(const Discord
 	const bool revealed = revealedSpoilers.count(msg.id);
 	for (const auto &attachment : msg.attachments) {
 		if ((!attachment.spoiler || revealed) && playableAttachment(attachment)) {
-			items.push_back({attachment.filename, attachment.url, {}});
+			const std::string original = playableUrl(attachment.url) ? attachment.url : attachment.proxy_url;
+			const std::string fallback = playableUrl(attachment.proxy_url) ? attachment.proxy_url : "";
+			items.push_back({attachment.filename, original, fallback});
 		}
 	}
 	for (const auto &embed : msg.embeds) {

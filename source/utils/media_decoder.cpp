@@ -18,11 +18,17 @@ namespace {
 
 struct Input {
 	std::string_view bytes;
+	std::FILE *file = nullptr;
 	int64_t offset = 0;
+	int64_t length = 0;
 };
 
 int readInput(void *opaque, uint8_t *buffer, int count) {
 	auto &input = *static_cast<Input *>(opaque);
+	if (input.file) {
+		const auto read = fread(buffer, 1, count, input.file);
+		return read ? static_cast<int>(read) : ferror(input.file) ? AVERROR(EIO) : AVERROR_EOF;
+	}
 	const auto available = (int64_t)input.bytes.size() - input.offset;
 	if (available <= 0) {
 		return AVERROR_EOF;
@@ -35,8 +41,21 @@ int readInput(void *opaque, uint8_t *buffer, int count) {
 
 int64_t seekInput(void *opaque, int64_t offset, int whence) {
 	auto &input = *static_cast<Input *>(opaque);
+	whence &= ~AVSEEK_FORCE;
+	if (input.file) {
+		if (whence == AVSEEK_SIZE) {
+			return input.length;
+		}
+		if (offset < -input.length || offset > input.length ||
+		    (whence != SEEK_SET && whence != SEEK_CUR && whence != SEEK_END) ||
+		    fseek(input.file, (long)offset, whence) != 0) {
+			return AVERROR(EINVAL);
+		}
+		const auto pos = ftell(input.file);
+		return pos >= 0 ? pos : AVERROR(EIO);
+	}
 	const int64_t size = input.bytes.size();
-	switch (whence & ~AVSEEK_FORCE) {
+	switch (whence) {
 	case AVSEEK_SIZE: return size;
 	case SEEK_CUR: if (offset < -input.offset || offset > size - input.offset) return AVERROR(EINVAL);
 	               offset += input.offset; break;
@@ -105,9 +124,8 @@ AVCodecContext *openStream(AVStream &stream, int maxPixels) {
 
 } // namespace
 
-bool decode(std::string_view input, int maxVideoPixels, int outputDimension,
-            const VideoSink &onVideo, const AudioSink &onAudio) {
-	Input source{input};
+static bool decodeInput(Input &source, int maxVideoPixels, int outputDimension,
+                        const VideoSink &onVideo, const AudioSink &onAudio) {
 	Decoder d;
 	auto *buffer = static_cast<unsigned char *>(av_malloc(16384));
 	if (!buffer) {
@@ -256,6 +274,25 @@ bool decode(std::string_view input, int maxVideoPixels, int outputDimension,
 		}
 	}
 	return produced;
+}
+
+bool decode(std::string_view input, int maxVideoPixels, int outputDimension,
+            const VideoSink &video, const AudioSink &audio) {
+	Input source{input};
+	return decodeInput(source, maxVideoPixels, outputDimension, video, audio);
+}
+
+bool decode(std::FILE *input, int maxVideoPixels, int outputDimension,
+            const VideoSink &video, const AudioSink &audio) {
+	if (!input || fseek(input, 0, SEEK_END) != 0) {
+		return false;
+	}
+	const auto length = ftell(input);
+	if (length <= 0 || fseek(input, 0, SEEK_SET) != 0) {
+		return false;
+	}
+	Input source{{}, input, 0, length};
+	return decodeInput(source, maxVideoPixels, outputDimension, video, audio);
 }
 
 } // namespace Utils::Media

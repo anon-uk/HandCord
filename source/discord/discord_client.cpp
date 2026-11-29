@@ -2976,12 +2976,16 @@ Message DiscordClient::parseSingleMessage(const rapidjson::Value &d) {
 	     msg.content.rfind("https://media.tenor.com/", 0) == 0 ||
 	     msg.content.rfind("https://cdn.discordapp.com/attachments/", 0) == 0 ||
 	     msg.content.rfind("https://media.discordapp.net/attachments/", 0) == 0);
-	if (msg.embeds.empty() && msg.content.find_first_of(" \r\n\t<>|") == std::string::npos &&
+	if (msg.content.find_first_of(" \r\n\t<>|") == std::string::npos &&
 	    (directGif || msg.content.rfind("https://klipy.com/gifs/", 0) == 0)) {
-		Embed gif;
-		gif.type = "gifv";
-		gif.gif_url = msg.content;
-		msg.embeds.push_back(std::move(gif));
+		if (msg.embeds.empty()) {
+			msg.embeds.emplace_back();
+		}
+		if (msg.embeds.size() == 1) {
+			auto &gif = msg.embeds.front();
+			gif.type = "gifv";
+			gif.gif_url = msg.content;
+		}
 	}
 
 	for (const auto &embed : msg.embeds) {
@@ -3847,7 +3851,7 @@ void DiscordClient::searchGifs(const std::string &query, std::function<void(std:
 	std::string locale = Config::getInstance().getLanguage();
 	std::replace(locale.begin(), locale.end(), '_', '-');
 	Network::HttpRequest request{
-	    "https://discord.com/api/v10/gifs/search?media_format=nanogif&limit=20&locale=" + urlEncode(locale) +
+	    "https://discord.com/api/v10/gifs/search?media_format=tinygif&limit=20&locale=" + urlEncode(locale) +
 	        "&q=" + urlEncode(query),
 	    "GET", "", {}, HTTP_TIMEOUT_SECONDS, {}};
 	bool queued = Network::NetworkManager::getInstance().enqueue(
@@ -3869,6 +3873,7 @@ void DiscordClient::searchGifs(const std::string &query, std::function<void(std:
 				    }
 				    // This unauthenticated picker only downloads small previews from its GIF provider.
 				    if (preview.rfind("https://static.klipy.com/", 0) != 0 &&
+				        preview.rfind("https://static2.klipy.com/", 0) != 0 &&
 				        preview.rfind("https://media.tenor.com/", 0) != 0) {
 					    preview.clear();
 				    }

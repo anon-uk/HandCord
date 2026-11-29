@@ -2,6 +2,8 @@
 #define HTTP_CLIENT_H
 
 #include <curl/curl.h>
+#include <cstdio>
+#include <functional>
 #include <map>
 #include <string>
 
@@ -15,6 +17,9 @@ struct HttpResponse {
 	bool success = false;
 	std::string error;
 	size_t bodyLimit = 0;
+	size_t received = 0;
+	bool limitExceeded = false;
+	const std::function<size_t(const char *, size_t)> *bodyWriter = nullptr;
 };
 
 struct HttpRequest {
@@ -25,6 +30,7 @@ struct HttpRequest {
 	long timeoutSeconds;
 	std::string attachmentPath;
 	size_t responseLimit = 0;
+	std::function<size_t(const char *, size_t)> bodyWriter{};
 };
 
 const std::string &clientProperties();

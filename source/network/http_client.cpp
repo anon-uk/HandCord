@@ -155,9 +155,14 @@ size_t receiveBody(void *contents, size_t size, size_t nmemb, void *userp) {
 	auto &response = *static_cast<HttpResponse *>(userp);
 	auto *body = &response.body;
 	const size_t len = size * nmemb;
-	const size_t needed = body->size() + len;
-	if (response.bodyLimit && needed > response.bodyLimit) {
+	const size_t needed = response.received + len;
+	if (needed < response.received || (response.bodyLimit && needed > response.bodyLimit)) {
+		response.limitExceeded = true;
 		return 0;
+	}
+	response.received = needed;
+	if (response.bodyWriter) {
+		return (*response.bodyWriter)(static_cast<const char *>(contents), len);
 	}
 
 	if (needed > body->capacity() && !fitsInHeap(std::max(needed, body->capacity() * 2))) {
@@ -195,9 +200,10 @@ size_t receiveHeader(char *line, size_t size, size_t nitems, void *userdata) {
 	} else if (headerIs(line, len, "Content-Length")) {
 		const size_t length = strtoul(line + 15, nullptr, 10);
 		if (response->bodyLimit && length > response->bodyLimit) {
+			response->limitExceeded = true;
 			return 0;
 		}
-		if (fitsInHeap(length)) {
+		if (!response->bodyWriter && fitsInHeap(length)) {
 			response->body.reserve(length);
 		}
 	}
@@ -236,6 +242,7 @@ void initHttpDefaults() {
 curl_slist *prepareTransfer(CURL *easy, const HttpRequest &request, HttpResponse &response) {
 	curl_easy_reset(easy);
 	response.bodyLimit = request.responseLimit;
+	response.bodyWriter = request.bodyWriter ? &request.bodyWriter : nullptr;
 	if (request.responseLimit) {
 		curl_easy_setopt(easy, CURLOPT_PROTOCOLS_STR, "https");
 		curl_easy_setopt(easy, CURLOPT_REDIR_PROTOCOLS_STR, "https");

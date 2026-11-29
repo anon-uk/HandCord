@@ -9,6 +9,7 @@ namespace Utils {
 namespace Gif {
 
 bool isGif(const std::string &data);
+bool hasMultipleFrames(const std::string &data);
 bool hasGifPath(const std::string &url);
 
 // Frames are decoded one at a time onto a single canvas, so a long GIF costs

@@ -49,6 +49,39 @@ int readU16(const uint8_t *p) { return p[0] | (p[1] << 8); }
 
 int paletteEntries(uint8_t flags) { return 2 << (flags & 7); }
 
+void skipBlocks(const uint8_t *in, size_t size, size_t &position) {
+	while (position < size) {
+		const uint8_t length = in[position++];
+		if (length == 0) {
+			return;
+		}
+		position += length;
+	}
+}
+
+const uint8_t *nextFrameHeader(const uint8_t *in, size_t size, size_t &position) {
+	while (position < size) {
+		const uint8_t block = in[position++];
+		if (block == BLOCK_EXTENSION) {
+			position++;
+			skipBlocks(in, size, position);
+			continue;
+		}
+		if (block != BLOCK_IMAGE || size - position <= IMAGE_DESCRIPTOR_SIZE) {
+			break;
+		}
+		const auto *frame = in + position;
+		position += IMAGE_DESCRIPTOR_SIZE;
+		if (frame[8] & FLAG_PALETTE) {
+			position += paletteEntries(frame[8]) * 3;
+		}
+		position++;
+		skipBlocks(in, size, position);
+		return frame;
+	}
+	return nullptr;
+}
+
 void loadPalette(uint16_t *palette, const uint8_t *rgb, int entries) {
 	for (int i = 0; i < entries; i++, rgb += 3) {
 		palette[i] = ((rgb[0] & 0xF8) << 8) | ((rgb[1] & 0xF8) << 3) | ((rgb[2] & 0xF8) >> 2) | 1;
@@ -59,6 +92,16 @@ void loadPalette(uint16_t *palette, const uint8_t *rgb, int entries) {
 } // namespace
 
 bool isGif(const std::string &data) { return data.size() >= HEADER_SIZE && data.compare(0, 4, "GIF8") == 0; }
+
+bool hasMultipleFrames(const std::string &data) {
+	if (!isGif(data)) {
+		return false;
+	}
+	const auto *in = reinterpret_cast<const uint8_t *>(data.data());
+	const auto flags = in[10];
+	size_t position = HEADER_SIZE + ((flags & FLAG_PALETTE) ? paletteEntries(flags) * 3 : 0);
+	return nextFrameHeader(in, data.size(), position) && nextFrameHeader(in, data.size(), position);
+}
 
 bool hasGifPath(const std::string &url) {
 	const size_t end = std::min(url.find('?'), url.size());
@@ -96,28 +139,10 @@ Decoder::Decoder(std::string source, int maxDim) : data(std::move(source)) {
 // by growing the screen.
 bool Decoder::scan() {
 	size_t position = firstBlock;
-	while (position < size) {
-		const uint8_t block = in[position++];
-		if (block == BLOCK_EXTENSION) {
-			position++;
-			skipSubBlocks(position);
-		} else if (block == BLOCK_IMAGE) {
-			if (position + IMAGE_DESCRIPTOR_SIZE >= size) {
-				break;
-			}
-			screenW = std::max(screenW, readU16(in + position) + readU16(in + position + 4));
-			screenH = std::max(screenH, readU16(in + position + 2) + readU16(in + position + 6));
-			const uint8_t flags = in[position + 8];
-			position += IMAGE_DESCRIPTOR_SIZE;
-			if (flags & FLAG_PALETTE) {
-				position += paletteEntries(flags) * 3;
-			}
-			position++;
-			skipSubBlocks(position);
-			frames++;
-		} else {
-			break;
-		}
+	while (const auto *frame = nextFrameHeader(in, size, position)) {
+		screenW = std::max(screenW, readU16(frame) + readU16(frame + 4));
+		screenH = std::max(screenH, readU16(frame + 2) + readU16(frame + 6));
+		frames++;
 	}
 
 	return frames > 0 && screenW > 0 && screenH > 0 && screenW <= MAX_SIDE && screenH <= MAX_SIDE &&
@@ -175,15 +200,7 @@ Image::TiledData Decoder::copyPixels() const {
 	return tiled;
 }
 
-void Decoder::skipSubBlocks(size_t &position) const {
-	while (position < size) {
-		const uint8_t length = in[position++];
-		if (length == 0) {
-			return;
-		}
-		position += length;
-	}
-}
+void Decoder::skipSubBlocks(size_t &position) const { skipBlocks(in, size, position); }
 
 uint16_t *Decoder::rowAt(int y) { return rows[y] >= 0 ? canvas.data() + rows[y] : nullptr; }
 

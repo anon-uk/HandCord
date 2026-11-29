@@ -3,6 +3,7 @@
 #include "utils/image_utils.h"
 #include "utils/worker_thread.h"
 #include <atomic>
+#include <cstdio>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -12,7 +13,7 @@ namespace UI {
 
 class MediaPlayer {
   public:
-	explicit MediaPlayer(const std::string &url, std::string title);
+	MediaPlayer(const std::string &url, std::string title, const std::string &fallback);
 	~MediaPlayer();
 
 	bool update(u32 keys);
@@ -21,19 +22,24 @@ class MediaPlayer {
 	static size_t downloadLimit();
 
   private:
+	enum class Status { LOADING, PLAYING, FINISHED, ERROR, DOWNLOAD_ERROR, SD_ERROR, TOO_LARGE };
 	struct Download {
+		~Download();
 		std::mutex mutex;
+		std::atomic<bool> cancelled{false};
 		bool done = false;
-		std::string body;
+		Status error = Status::DOWNLOAD_ERROR;
+		std::string path;
+		std::FILE *file = nullptr;
 	};
 	struct Frame {
 		int64_t time = 0;
 		Utils::Image::TiledData image;
 		~Frame() { free(image.pixels); }
 	};
-	enum class Status { LOADING, PLAYING, FINISHED, ERROR };
-
-	void play(std::string body);
+	static void fetch(const std::shared_ptr<Download> &result, const std::string &url, const std::string &fallback);
+	static const char *statusLabel(Status status);
+	void play(std::FILE *file);
 
 	std::string title;
 	std::shared_ptr<Download> download;

@@ -413,19 +413,29 @@ void ImageManager::prefetch(const std::string &url, int origW, int origH, Networ
 				optimizedUrl += separator + "width=" + std::to_string(targetW) + "&height=" + std::to_string(targetH);
 				separator = "&";
 			}
-			if (!animated && optimizedUrl.find("format=") == std::string::npos) {
+			if (animated) {
+				if (optimizedUrl.find("format=") == std::string::npos) {
+					optimizedUrl += separator + "format=gif";
+					separator = "&";
+				}
+				if (optimizedUrl.find("animated=") == std::string::npos) {
+					optimizedUrl += separator + "animated=true";
+				}
+			} else if (optimizedUrl.find("format=") == std::string::npos) {
 				optimizedUrl += separator + "format=jpeg";
 			}
 		}
 	}
 
 	const int sessionId = currentSessionId;
-	auto onImage = [this, url, sessionId, priority, animatedDim](Network::HttpResponse &resp) {
+	const bool requireGif = animated && url.find("format=gif") != std::string::npos;
+	auto onImage = [this, url, sessionId, priority, animatedDim, requireGif](Network::HttpResponse &resp) {
 		    if (currentSessionId != sessionId) {
 			    return;
 		    }
 
-		    if (resp.success && resp.statusCode == 200 && !resp.body.empty()) {
+		    if (resp.success && resp.statusCode == 200 && !resp.body.empty() &&
+		        (!requireGif || Utils::Gif::hasMultipleFrames(resp.body))) {
 			    DecodeRequest req;
 			    req.url = url;
 			    req.body = std::move(resp.body);
@@ -457,7 +467,18 @@ void ImageManager::prefetch(const std::string &url, int origW, int origH, Networ
 	    };
 	auto &network = Network::NetworkManager::getInstance();
 	if (!isKlipyPage(url)) {
-		network.enqueue(optimizedUrl, "GET", "", priority, std::move(onImage));
+		if (animated && optimizedUrl != url) {
+			network.enqueue(optimizedUrl, "GET", "", priority,
+			                [url, priority, onImage](Network::HttpResponse &response) {
+				                if (!response.success || !Utils::Gif::hasMultipleFrames(response.body)) {
+					                Network::NetworkManager::getInstance().enqueue(url, "GET", "", priority, onImage);
+				                } else {
+					                onImage(response);
+				                }
+			                });
+		} else {
+			network.enqueue(optimizedUrl, "GET", "", priority, std::move(onImage));
+		}
 		return;
 	}
 
@@ -469,7 +490,7 @@ void ImageManager::prefetch(const std::string &url, int origW, int origH, Networ
 		                     }
 		                     std::string gif = resp.success ? klipyGif(resp.body) : "";
 		                     if (!gif.empty()) {
-			                     const auto limit = Utils::Image::maxAnimatedBytes();
+			                     const auto limit = ImageManager::getCacheBudget() / 2;
 			                     Network::HttpRequest image{std::move(gif), "GET", "", {}, 20, {}, limit};
 			                     if (Network::NetworkManager::getInstance().enqueue(std::move(image), priority, onImage)) {
 				                     return;
@@ -485,7 +506,8 @@ void ImageManager::prefetch(const std::string &url, int origW, int origH, Networ
 
 bool ImageManager::retryAsStill(const std::string &url, Network::RequestPriority priority) {
 	// A JPEG would lose an emoji's transparency, and EmojiManager falls back to its PNG instead.
-	if (!isDiscordMedia(url) || !Utils::Gif::hasGifPath(url) || isEmoji(url)) {
+	if (!isDiscordMedia(url) || !Utils::Gif::hasGifPath(url) || isEmoji(url) ||
+	    url.find("format=gif") != std::string::npos) {
 		return false;
 	}
 	{
@@ -500,7 +522,7 @@ bool ImageManager::retryAsStill(const std::string &url, Network::RequestPriority
 }
 
 std::shared_ptr<ImageManager::Animation> ImageManager::decodeGif(std::string body, Utils::Image::TiledData &tiled) {
-	const bool tooLarge = body.size() > Utils::Image::maxAnimatedBytes();
+	const bool tooLarge = body.size() > getCacheBudget() / 2;
 	auto animation = std::make_shared<Animation>(
 	    std::make_unique<Utils::Gif::Decoder>(std::move(body), Utils::Image::maxAnimatedDim()));
 	if (!animation->gif->valid()) {

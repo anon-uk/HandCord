@@ -38,7 +38,7 @@ On a modded 3DS, open **FBI → Remote Install → Scan QR Code** and scan this 
 
 ![FBI QR code for the TriCord Media CIA](screenshots/fbi-cia-qr.png)
 
-The CIA and Homebrew Launcher build are also available in the [HandCord release](https://github.com/anon-uk/HandCord/releases/tag/v0.6.1-media.2).
+The CIA and Homebrew Launcher build are also available in the [HandCord release](https://github.com/anon-uk/HandCord/releases/tag/v0.6.1-media.3).
 
 1. Download the latest release (CIA or 3DSX)
 2. Install via FBI (CIA) or place in `/3ds/` (3DSX)
@@ -115,7 +115,7 @@ Output: `TriCord.3dsx`, `TriCord.cia`, `TriCord.elf`
 - Open **Emoji and stickers** from **+**, or open the regular reaction picker with **A**. The two rightmost tabs show server emoji and stickers. Press **X** inside the picker to browse another joined server. Discord applies its normal permissions and subscription rules when sending expressions across servers.
 - GIF images animate in chat while visible, within the console's animation memory budget.
 - Select a message and press **X → Play media** to play compatible audio or video from Discord. Press **A** to pause or resume and **B** to return to chat.
-- Playback supports H.264 and MPEG-4 video in MP4, VP8/VP9 in WebM, and common AAC, MP3, Ogg Opus/Vorbis, FLAC, and WAV audio. Downloads are capped at 6 MiB on Old 3DS and 10 MiB on New 3DS. Use low-resolution clips for smoother playback. External player pages such as YouTube require a separate player.
+- Playback supports H.264 and MPEG-4 video in MP4, VP8/VP9 in WebM, and common AAC, MP3, Ogg Opus/Vorbis, FLAC, and WAV audio. Playback downloads up to 64 MiB to temporary SD storage. Use low-resolution clips for smoother playback. External player pages such as YouTube require a separate player.
 - Choose a file from the SD card, optionally write a caption, then select **Send**. TriCord supports one file per message up to 10 MiB, subject to Discord's upload limits and channel permissions.
 
 **General**

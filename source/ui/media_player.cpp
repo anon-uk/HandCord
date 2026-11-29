@@ -1,5 +1,6 @@
 #include "ui/media_player.h"
 #include "core/i18n.h"
+#include "core/config.h"
 #include "network/network_manager.h"
 #include "ui/screen_manager.h"
 #include "utils/media_decoder.h"
@@ -79,29 +80,62 @@ class AudioQueue {
 
 } // namespace
 
-size_t MediaPlayer::downloadLimit() {
-	return (Utils::System::isNew3DS() ? 10 : 6) * 1024 * 1024;
+size_t MediaPlayer::downloadLimit() { return 64 * 1024 * 1024; }
+
+MediaPlayer::Download::~Download() {
+	if (file) {
+		fclose(file);
+	}
+	if (!path.empty()) {
+		remove(path.c_str());
+	}
 }
 
-MediaPlayer::MediaPlayer(const std::string &url, std::string title)
+void MediaPlayer::fetch(const std::shared_ptr<Download> &result, const std::string &url,
+                        const std::string &fallback) {
+	result->file = fopen(result->path.c_str(), "w+b");
+	if (!result->file) {
+		result->error = Status::SD_ERROR;
+		result->done = true;
+		return;
+	}
+	Network::HttpRequest request{url, "GET", "", {}, 180, {}, downloadLimit()};
+	request.bodyWriter = [result](const char *bytes, size_t count) {
+		return result->cancelled ? 0 : fwrite(bytes, 1, count, result->file);
+	};
+	const bool queued = Network::NetworkManager::getInstance().enqueue(
+	    std::move(request), Network::RequestPriority::BACKGROUND,
+	    [result, fallback](Network::HttpResponse &resp) {
+		    std::lock_guard<std::mutex> lock(result->mutex);
+		    const bool sdError = ferror(result->file) || fflush(result->file) != 0;
+		    if (!result->cancelled && !resp.success && !resp.limitExceeded && !sdError && !fallback.empty()) {
+			    fclose(result->file);
+			    result->file = nullptr;
+			    fetch(result, fallback, "");
+			    return;
+		    }
+		    result->error = sdError ? Status::SD_ERROR : resp.limitExceeded ? Status::TOO_LARGE :
+		                        resp.success && resp.received ? Status::LOADING : Status::DOWNLOAD_ERROR;
+		    result->done = true;
+	    });
+	if (!queued) {
+		result->done = true;
+	}
+}
+
+MediaPlayer::MediaPlayer(const std::string &url, std::string title, const std::string &fallback)
     : title(std::move(title)), download(std::make_shared<Download>()),
       hasAudio(Utils::SoundPlayer::getInstance().isReady()) {
-	Network::HttpRequest request{url, "GET", "", {}, 45, {}, downloadLimit()};
-	if (!Network::NetworkManager::getInstance().enqueue(
-	        std::move(request), Network::RequestPriority::BACKGROUND, [result = download](Network::HttpResponse &resp) {
-		        std::lock_guard<std::mutex> lock(result->mutex);
-		        if (resp.success) {
-			        result->body = std::move(resp.body);
-		        }
-		        result->done = true;
-	        })) {
-		status = Status::ERROR;
-		download.reset();
-	}
+	static unsigned downloadId = 0;
+	download->path = CONFIG_DIR_PATH "/playback-" + std::to_string(++downloadId) + ".tmp";
+	fetch(download, url, fallback != url ? fallback : "");
 }
 
 MediaPlayer::~MediaPlayer() {
 	stopping = true;
+	if (download) {
+		download->cancelled = true;
+	}
 	worker.join();
 	if (texture) {
 		C3D_TexDelete(texture);
@@ -109,10 +143,10 @@ MediaPlayer::~MediaPlayer() {
 	}
 }
 
-void MediaPlayer::play(std::string body) {
+void MediaPlayer::play(std::FILE *file) {
 	AudioQueue audio(hasAudio);
 	const bool new3ds = Utils::System::isNew3DS();
-	const int maxPixels = new3ds ? 1296 * 736 : 864 * 496;
+	const int maxPixels = new3ds ? 1984 * 1120 : 1344 * 768;
 	Utils::Media::AudioSink sound;
 	if (audio.ready()) {
 		sound = [&](const int16_t *samples, int count) {
@@ -121,7 +155,7 @@ void MediaPlayer::play(std::string body) {
 		};
 	}
 	const bool ok = Utils::Media::decode(
-	    body, maxPixels, new3ds ? 320 : 240,
+	    file, maxPixels, new3ds ? 320 : 240,
 	    [&](const uint8_t *pixels, int w, int h, int stride, int64_t time) {
 		    auto frame = std::make_unique<Frame>();
 		    frame->time = time;
@@ -162,11 +196,10 @@ bool MediaPlayer::update(u32 keys) {
 	if (auto result = download) {
 		std::lock_guard<std::mutex> lock(result->mutex);
 		if (result->done) {
-			if (result->body.empty()) {
-				status = Status::ERROR;
+			if (result->error != Status::LOADING) {
+				status = result->error;
 			} else {
-				worker.start([this, body = std::move(result->body)]() mutable { play(std::move(body)); }, 2,
-				             192 * 1024, true);
+				worker.start([this, result] { play(result->file); }, 2, 192 * 1024, true);
 				if (!worker.joinable()) {
 					status = Status::ERROR;
 				}
@@ -223,13 +256,23 @@ bool MediaPlayer::update(u32 keys) {
 	return true;
 }
 
+const char *MediaPlayer::statusLabel(Status current) {
+	switch (current) {
+	case Status::LOADING: return "common.loading";
+	case Status::PLAYING: return "playback.audio";
+	case Status::FINISHED: return "playback.finished";
+	case Status::DOWNLOAD_ERROR: return "playback.download_error";
+	case Status::SD_ERROR: return "playback.sd_error";
+	case Status::TOO_LARGE: return "playback.too_large";
+	case Status::ERROR: return "playback.error";
+	}
+	return "playback.error";
+}
+
 void MediaPlayer::renderTop() const {
 	if (!texture) {
-		const auto label = status == Status::ERROR ? "playback.error"
-		                   : status == Status::FINISHED ? "playback.finished"
-		                   : status == Status::LOADING ? "common.loading"
-		                                               : "playback.audio";
-		drawCenteredRichText(110, 0.5f, 0.5f, 0.5f, ScreenManager::colorText(), TR(label), 400);
+		drawCenteredRichText(110, 0.5f, 0.5f, 0.5f, ScreenManager::colorText(),
+		                     TR(statusLabel(status)), 400);
 		return;
 	}
 	const float scale = std::min(400.0f / width, 240.0f / height);
@@ -243,9 +286,8 @@ void MediaPlayer::renderBottom() const {
 	drawRichText(12, 14, 0.5f, 0.5f, 0.5f, ScreenManager::colorText(),
 	             getTruncatedRichText(title, 296, 0.5f, 0.5f));
 	const auto current = status.load();
-	if (current == Status::ERROR || current == Status::FINISHED) {
-		drawText(12, 95, 0.5f, 0.43f, 0.43f, ScreenManager::colorTextMuted(),
-		         TR(current == Status::ERROR ? "playback.error" : "playback.finished"));
+	if (current != Status::PLAYING && current != Status::LOADING) {
+		drawText(12, 95, 0.5f, 0.43f, 0.43f, ScreenManager::colorTextMuted(), TR(statusLabel(current)));
 	}
 	std::string controls = "\uE001: " + TR("common.close");
 	if (current == Status::PLAYING) {
