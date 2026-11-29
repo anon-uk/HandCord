@@ -2662,8 +2662,14 @@ std::string gifvUrl(const Embed &embed, const rapidjson::Value &video) {
 	if (!tenorUrl.empty()) {
 		return tenorUrl;
 	}
+	const auto source = Utils::Json::getString(video, "url");
+	for (const auto &candidate : {source, embed.image_url, embed.thumbnail_url}) {
+		if (candidate.rfind("https://", 0) == 0 && Utils::Gif::hasGifPath(candidate)) {
+			return candidate;
+		}
+	}
 	const std::string proxyUrl = Utils::Json::getString(video, "proxy_url");
-	if (proxyUrl.empty() || Utils::Gif::hasGifPath(embed.thumbnail_url)) {
+	if (proxyUrl.empty()) {
 		return "";
 	}
 	return withQuery(proxyUrl, "format=gif");
@@ -2704,8 +2710,21 @@ Embed DiscordClient::parseEmbedObject(const rapidjson::Value &eObj) {
 		embed.thumbnail_width = Utils::Json::getInt(thumb, "width");
 		embed.thumbnail_height = Utils::Json::getInt(thumb, "height");
 	}
-	if (embed.type == "gifv" && eObj.HasMember("video") && eObj["video"].IsObject()) {
-		embed.gif_url = gifvUrl(embed, eObj["video"]);
+	if (eObj.HasMember("video") && eObj["video"].IsObject()) {
+		const auto &video = eObj["video"];
+		embed.video_url = Utils::Json::getString(video, "proxy_url");
+		if (embed.video_url.empty()) {
+			embed.video_url = Utils::Json::getString(video, "url");
+		}
+		if (embed.type == "gifv") {
+			embed.gif_url = gifvUrl(embed, video);
+		}
+	}
+	if (embed.url.rfind("https://klipy.com/gifs/", 0) == 0) {
+		embed.gif_url = embed.url;
+	}
+	if (embed.gif_url.empty() && Utils::Gif::hasGifPath(embed.image_url)) {
+		embed.gif_url = embed.image_url;
 	}
 	if (eObj.HasMember("fields") && eObj["fields"].IsArray()) {
 		const rapidjson::Value &fields = eObj["fields"];
@@ -2743,9 +2762,6 @@ Attachment DiscordClient::parseAttachmentObject(const rapidjson::Value &aObj) {
 	// The prefix is how clients mark a spoiler on upload; the docs only describe the flag.
 	attachment.spoiler =
 	    (Utils::Json::getInt(aObj, "flags") & ATTACHMENT_FLAG_SPOILER) || attachment.filename.rfind("SPOILER_", 0) == 0;
-	if ((size_t)attachment.size > Utils::Image::maxAnimatedBytes() && Utils::Gif::hasGifPath(attachment.proxy_url)) {
-		attachment.proxy_url = withQuery(attachment.proxy_url, "format=jpeg");
-	}
 	return attachment;
 }
 
@@ -2951,6 +2967,21 @@ Message DiscordClient::parseSingleMessage(const rapidjson::Value &d) {
 		for (rapidjson::SizeType e = 0; e < embeds.Size(); e++) {
 			msg.embeds.push_back(parseEmbedObject(embeds[e]));
 		}
+	}
+
+	// Discord can omit embeds for direct GIF links. Keep spoiler wrappers and mixed text untouched.
+	const bool directGif = Utils::Gif::hasGifPath(msg.content) &&
+	    (msg.content.rfind("https://static.klipy.com/", 0) == 0 ||
+	     msg.content.rfind("https://static2.klipy.com/", 0) == 0 ||
+	     msg.content.rfind("https://media.tenor.com/", 0) == 0 ||
+	     msg.content.rfind("https://cdn.discordapp.com/attachments/", 0) == 0 ||
+	     msg.content.rfind("https://media.discordapp.net/attachments/", 0) == 0);
+	if (msg.embeds.empty() && msg.content.find_first_of(" \r\n\t<>|") == std::string::npos &&
+	    (directGif || msg.content.rfind("https://klipy.com/gifs/", 0) == 0)) {
+		Embed gif;
+		gif.type = "gifv";
+		gif.gif_url = msg.content;
+		msg.embeds.push_back(std::move(gif));
 	}
 
 	for (const auto &embed : msg.embeds) {
@@ -3902,9 +3933,52 @@ void DiscordClient::fetchGuildEmojis(const std::string &guildId, std::function<v
 	}
 }
 
+void DiscordClient::fetchGuildStickers(const std::string &guildId,
+                                       std::function<void(std::vector<Sticker>, bool)> cb) {
+	std::lock_guard<std::recursive_mutex> lock(clientMutex);
+	if (!getGuildPtr(guildId) || token.empty()) {
+		cb({}, false);
+		return;
+	}
+	Network::HttpRequest request{"https://discord.com/api/v10/guilds/" + guildId + "/stickers",
+	                             "GET", "", {{"Authorization", token}}, HTTP_TIMEOUT_SECONDS, {}};
+	const bool queued = Network::NetworkManager::getInstance().enqueue(
+	    std::move(request), Network::RequestPriority::INTERACTIVE, [cb](const Network::HttpResponse &resp) {
+		    rapidjson::Document doc;
+		    if (resp.success) {
+			    doc.Parse(resp.body.c_str());
+		    }
+		    std::vector<Sticker> stickers;
+		    if (doc.IsArray()) {
+			    for (const auto &item : doc.GetArray()) {
+				    if (!item.IsObject() || !Utils::Json::getBool(item, "available", true)) {
+					    continue;
+				    }
+				    Sticker sticker{Utils::Json::getString(item, "id"), Utils::Json::getString(item, "name"),
+				                    Utils::Json::getInt(item, "format_type", 1)};
+				    if (!sticker.id.empty() && !sticker.name.empty()) {
+					    stickers.push_back(std::move(sticker));
+				    }
+			    }
+			    std::sort(stickers.begin(), stickers.end(),
+			              [](const Sticker &a, const Sticker &b) { return a.name < b.name; });
+		    }
+		    cb(std::move(stickers), doc.IsArray());
+	    });
+	if (!queued) {
+		cb({}, false);
+	}
+}
+
+void DiscordClient::sendSticker(const std::string &channelId, const std::string &stickerId,
+                                SendMessageCallback cb, const std::string &nonce) {
+	postMessage(channelId, "", nonce, "", std::move(cb), "", stickerId);
+}
+
 void DiscordClient::postMessage(const std::string &channelId, const std::string &content, const std::string &nonce,
-                                const std::string &replyId, SendMessageCallback cb, const std::string &attachmentPath) {
-	if (token.empty() || channelId.empty() || (content.empty() && attachmentPath.empty())) {
+                                const std::string &replyId, SendMessageCallback cb, const std::string &attachmentPath,
+                                const std::string &stickerId) {
+	if (token.empty() || channelId.empty() || (content.empty() && attachmentPath.empty() && stickerId.empty())) {
 		if (cb) {
 			cb(Message(), false, 0);
 		}
@@ -3926,6 +4000,12 @@ void DiscordClient::postMessage(const std::string &channelId, const std::string 
 		writer.String(std::to_string(osGetTime()).c_str());
 	}
 
+	if (!stickerId.empty()) {
+		writer.Key("sticker_ids");
+		writer.StartArray();
+		writer.String(stickerId.c_str());
+		writer.EndArray();
+	}
 	if (!replyId.empty()) {
 		writer.Key("message_reference");
 		writer.StartObject();

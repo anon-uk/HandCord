@@ -1,109 +1,143 @@
 #include "ui/emoji_picker.h"
+#include "core/i18n.h"
 #include "ui/emoji_manager.h"
 #include "ui/image_manager.h"
 #include "ui/screen_manager.h"
 #include "utils/utf8_utils.h"
 #include <algorithm>
 #include <cmath>
-#include <unordered_set>
 
 namespace UI {
+namespace {
 
-const float EmojiPicker::CELL_SIZE = 28.0f;
-const float EmojiPicker::EMOJI_SIZE = 22.0f;
-const float EmojiPicker::HEADER_H = 35.0f;
+constexpr float HEADER_H = 35.0f;
+constexpr float FOOTER_H = 23.0f;
+constexpr int REPEAT_DELAY = 25;
+constexpr int REPEAT_INTERVAL = 8;
 
-EmojiPicker::EmojiPicker() { reset(); }
-EmojiPicker::~EmojiPicker() {}
+void drawGlyph(C3D_Tex *texture, int width, int height, float x, float y, float size) {
+	const Tex3DS_SubTexture sub = {(u16)width, (u16)height, 0, 1, (float)width / texture->width,
+	                             1 - (float)height / texture->height};
+	const float scale = size / std::max(width, height);
+	C2D_DrawImageAt({texture, &sub}, x + (size - width * scale) / 2, y + (size - height * scale) / 2,
+	                0.42f, nullptr, scale, scale);
+}
 
-void EmojiPicker::reset() {
-	currentCategoryIndex = 0;
+} // namespace
+
+int EmojiPicker::standardCategories() const { return (int)EmojiManager::getInstance().getCategories().size(); }
+int EmojiPicker::categoryCount() const { return standardCategories() + (guildTabs ? 2 : 0); }
+bool EmojiPicker::emojiTab() const { return guildTabs && currentCategoryIndex == standardCategories(); }
+bool EmojiPicker::stickerTab() const { return guildTabs && currentCategoryIndex == standardCategories() + 1; }
+int EmojiPicker::columns() const { return stickerTab() ? 7 : 11; }
+float EmojiPicker::cellSize() const { return stickerTab() ? 44 : 28; }
+float EmojiPicker::visibleHeight() const {
+	return 240.0f - HEADER_H - ((emojiTab() || stickerTab()) ? FOOTER_H : 0.0f);
+}
+
+int EmojiPicker::itemCount() const {
+	if (emojiTab()) {
+		return (int)guildEmoji.size();
+	}
+	if (stickerTab()) {
+		return (int)guildStickers.size();
+	}
+	const auto &cats = EmojiManager::getInstance().getCategories();
+	return currentCategoryIndex < (int)cats.size() ? (int)cats[currentCategoryIndex].emojiIndices.size() : 0;
+}
+
+void EmojiPicker::setCategory(int category) {
+	currentCategoryIndex = category;
 	emojiIndex = 0;
-	emojiScrollY = 0.0f;
-	targetEmojiScrollY = 0.0f;
-	closed = false;
-	isDragging = false;
-	touchVelocityY = 0.0f;
+	emojiScrollY = targetEmojiScrollY = touchVelocityY = 0;
 	pendingTapIndex = -1;
-	keyRepeatTimer = 0;
+	isDragging = false;
 }
 
-void EmojiPicker::handleCategoryChange(int delta) {
-	auto &emojiMgr = EmojiManager::getInstance();
-	const auto &categories = emojiMgr.getCategories();
-	if (categories.empty()) {
-		return;
+void EmojiPicker::open(const std::string &guild, bool startOnServer, bool canSwitch) {
+	guildName = guild;
+	guildTabs = !guild.empty();
+	showServerSwitch = canSwitch;
+	loadingGuild = guildTabs;
+	int category = startOnServer && guildTabs ? standardCategories() : currentCategoryIndex;
+	if (category >= categoryCount()) {
+		category = 0;
 	}
-	currentCategoryIndex = (currentCategoryIndex + categories.size() + delta) % categories.size();
-	emojiIndex = 0;
-	targetEmojiScrollY = 0.0f;
-	emojiScrollY = 0.0f;
+	setCategory(category);
 }
 
-void EmojiPicker::update(u32 kDown, u32 kHeld, u32 kUp, circlePosition circle) {
-	auto &emojiMgr = EmojiManager::getInstance();
-	const auto &categories = emojiMgr.getCategories();
-	if (categories.empty()) {
+void EmojiPicker::setGuildItems(std::vector<Discord::Emoji> emoji, std::vector<Discord::Sticker> stickers,
+                               bool emojiSuccess, bool stickerSuccess) {
+	guildEmoji = std::move(emoji);
+	guildStickers = std::move(stickers);
+	emojiLoaded = emojiSuccess;
+	stickersLoaded = stickerSuccess;
+	loadingGuild = false;
+	if (emojiTab() || stickerTab()) {
+		setCategory(currentCategoryIndex);
+	}
+}
+
+void EmojiPicker::select(int index) const {
+	if (index < 0 || index >= itemCount()) {
 		return;
 	}
+	if (stickerTab()) {
+		if (onStickerSelected) {
+			onStickerSelected(guildStickers[index]);
+		}
+	} else if (onEmojiSelected) {
+		if (emojiTab()) {
+			onEmojiSelected(guildEmoji[index]);
+		} else {
+			auto &manager = EmojiManager::getInstance();
+			Discord::Emoji emoji;
+			emoji.name = Utils::Utf8::hexToUtf8(
+			    manager.getCodepoints()[manager.getCategories()[currentCategoryIndex].emojiIndices[index]]);
+			onEmojiSelected(emoji);
+		}
+	}
+}
 
-	const auto &currentCat = categories[currentCategoryIndex];
-	const float VISIBLE_H = 240.0f - HEADER_H;
-	int rowsCount = (currentCat.emojiIndices.size() + emojisPerRow - 1) / emojisPerRow;
-	float totalH = rowsCount * CELL_SIZE;
+void EmojiPicker::update(u32 down, u32 held, u32 up, circlePosition circle) {
+	const int categories = categoryCount();
+	if (categories == 0) {
+		return;
+	}
+	if (down & (KEY_R | KEY_L)) {
+		setCategory((currentCategoryIndex + categories + ((down & KEY_R) ? 1 : -1)) % categories);
+	}
 
 	touchPosition touch;
 	hidTouchRead(&touch);
-
-	if (kDown & KEY_TOUCH) {
+	if (down & KEY_TOUCH) {
 		if (touch.py < HEADER_H) {
-			int catIdx = touch.px / (320.0f / 8.0f);
-			if (catIdx >= 0 && catIdx < 8 && catIdx != currentCategoryIndex) {
-				currentCategoryIndex = catIdx;
-				emojiIndex = 0;
-				targetEmojiScrollY = 0.0f;
-				emojiScrollY = 0.0f;
-				pendingTapIndex = -1;
-			}
-		} else {
+			setCategory(std::min(categories - 1, touch.px * categories / 320));
+		} else if (touch.py < HEADER_H + visibleHeight()) {
 			isDragging = true;
-			lastTouchY = touch.py;
 			touchStartX = touch.px;
-			touchStartY = touch.py;
-			touchVelocityY = 0.0f;
+			lastTouchY = touchStartY = touch.py;
+			touchVelocityY = 0;
 		}
-	} else if (kHeld & KEY_TOUCH) {
-		if (isDragging) {
-			float deltaY = touch.py - lastTouchY;
-			targetEmojiScrollY -= deltaY;
-			touchVelocityY = deltaY;
-			lastTouchY = touch.py;
-		}
-	} else if (kUp & KEY_TOUCH) {
-		if (isDragging) {
-			isDragging = false;
-			float totalDrag = std::abs(touchStartY - lastTouchY);
-			if (totalDrag < 30.0f) {
-				touchVelocityY = 0.0f;
-				float gridW = emojisPerRow * CELL_SIZE;
-				float xOffset = (320.0f - gridW) / 2.0f;
-				int col = (int)((touchStartX - xOffset) / CELL_SIZE);
-				int row = (int)((touchStartY - HEADER_H + emojiScrollY) / CELL_SIZE);
-				if (col >= 0 && col < emojisPerRow && row >= 0) {
-					int idx = row * emojisPerRow + col;
-					if (idx >= 0 && idx < (int)currentCat.emojiIndices.size()) {
-						if (idx == pendingTapIndex) {
-							if (onEmojiSelected) {
-								const auto &allCodepoints = emojiMgr.getCodepoints();
-								onEmojiSelected(Utils::Utf8::hexToUtf8(allCodepoints[currentCat.emojiIndices[idx]]));
-							}
-							pendingTapIndex = -1;
-						} else {
-							emojiIndex = idx;
-							pendingTapIndex = idx;
-						}
-					}
+	} else if ((held & KEY_TOUCH) && isDragging) {
+		touchVelocityY = touch.py - lastTouchY;
+		targetEmojiScrollY -= touchVelocityY;
+		lastTouchY = touch.py;
+	} else if ((up & KEY_TOUCH) && isDragging) {
+		isDragging = false;
+		if (std::abs(touchStartY - lastTouchY) < 20.0f) {
+			touchVelocityY = 0;
+			const float localX = touchStartX - (320.0f - columns() * cellSize()) / 2;
+			const int col = (int)(localX / cellSize());
+			const int row = (int)((touchStartY - HEADER_H + emojiScrollY) / cellSize());
+			const int index = row * columns() + col;
+			if (localX >= 0 && col < columns() && index < itemCount()) {
+				if (index == pendingTapIndex) {
+					pendingTapIndex = -1;
+					select(index);
+					return;
 				}
+				emojiIndex = pendingTapIndex = index;
 			}
 		}
 	}
@@ -111,238 +145,165 @@ void EmojiPicker::update(u32 kDown, u32 kHeld, u32 kUp, circlePosition circle) {
 	if (!isDragging) {
 		targetEmojiScrollY -= touchVelocityY;
 		touchVelocityY *= 0.85f;
-		if (std::fabs(touchVelocityY) < 0.1f) {
-			touchVelocityY = 0.0f;
+		if (std::abs(touchVelocityY) < 0.1f) {
+			touchVelocityY = 0;
 		}
 	}
-
-	if (abs(circle.dy) > 35) {
+	if (std::abs(circle.dy) > 35) {
 		targetEmojiScrollY -= circle.dy * 0.08f;
 	}
 
-	if (kDown & KEY_R) {
-		handleCategoryChange(1);
-	} else if (kDown & KEY_L) {
-		handleCategoryChange(-1);
+	const u32 direction = held & (KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
+	if (!direction || (down & direction)) {
+		keyRepeatTimer = 0;
 	}
-
-	if (kDown & KEY_B) {
-		closed = true;
-		if (onClosed) {
-			onClosed();
+	const bool repeat = direction && ++keyRepeatTimer >= REPEAT_DELAY &&
+	                    (keyRepeatTimer - REPEAT_DELAY) % REPEAT_INTERVAL == 0;
+	if (itemCount() > 0 && ((down & direction) || repeat)) {
+		const float y = emojiIndex / columns() * cellSize();
+		const int step = direction & KEY_UP ? -columns() : direction & KEY_DOWN ? columns() :
+		                 direction & KEY_LEFT ? -1 : 1;
+		if (y + cellSize() <= targetEmojiScrollY || y >= targetEmojiScrollY + visibleHeight()) {
+			emojiIndex = (int)(targetEmojiScrollY / cellSize()) * columns() + emojiIndex % columns();
+		} else {
+			emojiIndex += step;
 		}
+		emojiIndex = std::clamp(emojiIndex, 0, itemCount() - 1);
+		pendingTapIndex = -1;
+		const float top = emojiIndex / columns() * cellSize();
+		targetEmojiScrollY = std::clamp(targetEmojiScrollY, top + cellSize() - visibleHeight(), top);
+	}
+	if (down & KEY_A) {
+		select(emojiIndex);
 		return;
 	}
 
-	bool up = false, down = false, left = false, right = false;
-	if (kDown & KEY_UP) {
-		up = true;
-		keyRepeatTimer = 0;
-	}
-	if (kDown & KEY_DOWN) {
-		down = true;
-		keyRepeatTimer = 0;
-	}
-	if (kDown & KEY_LEFT) {
-		left = true;
-		keyRepeatTimer = 0;
-	}
-	if (kDown & KEY_RIGHT) {
-		right = true;
-		keyRepeatTimer = 0;
-	}
-
-	if (kHeld & (KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT)) {
-		keyRepeatTimer++;
-		if (keyRepeatTimer >= REPEAT_INITIAL_DELAY && (keyRepeatTimer - REPEAT_INITIAL_DELAY) % REPEAT_INTERVAL == 0) {
-			if (kHeld & KEY_UP) {
-				up = true;
-			}
-			if (kHeld & KEY_DOWN) {
-				down = true;
-			}
-			if (kHeld & KEY_LEFT) {
-				left = true;
-			}
-			if (kHeld & KEY_RIGHT) {
-				right = true;
-			}
-		}
-	} else {
-		keyRepeatTimer = 0;
-	}
-
-	if (up || down || left || right) {
-		int firstVisibleRow = (int)(targetEmojiScrollY / CELL_SIZE);
-		int lastVisibleRow = (int)((targetEmojiScrollY + VISIBLE_H - 1) / CELL_SIZE);
-		int selRow = emojiIndex / emojisPerRow;
-		int selCol = emojiIndex % emojisPerRow;
-
-		if (selRow < firstVisibleRow || selRow > lastVisibleRow) {
-			int snapRow = (selRow < firstVisibleRow) ? firstVisibleRow : lastVisibleRow;
-			emojiIndex = snapRow * emojisPerRow + selCol;
-		} else {
-			if (up) {
-				emojiIndex -= emojisPerRow;
-			}
-			if (down) {
-				emojiIndex += emojisPerRow;
-			}
-			if (left) {
-				emojiIndex--;
-			}
-			if (right) {
-				emojiIndex++;
-			}
-			ensureSelectionVisible();
-		}
-
-		if (emojiIndex < 0) {
-			emojiIndex = 0;
-		}
-		if (emojiIndex >= (int)currentCat.emojiIndices.size()) {
-			emojiIndex = (int)currentCat.emojiIndices.size() - 1;
-		}
-	}
-
-	if (kDown & KEY_A && onEmojiSelected) {
-		const auto &allCodepoints = emojiMgr.getCodepoints();
-		onEmojiSelected(Utils::Utf8::hexToUtf8(allCodepoints[currentCat.emojiIndices[emojiIndex]]));
-	}
-
-	if (targetEmojiScrollY < 0) {
-		targetEmojiScrollY = 0;
-		touchVelocityY = 0.0f;
-	}
-	if (totalH > VISIBLE_H && targetEmojiScrollY > totalH - VISIBLE_H) {
-		targetEmojiScrollY = totalH - VISIBLE_H;
-		touchVelocityY = 0.0f;
-	}
-
+	const float content = (itemCount() + columns() - 1) / columns() * cellSize();
+	targetEmojiScrollY = std::clamp(targetEmojiScrollY, 0.0f, std::max(0.0f, content - visibleHeight()));
 	emojiScrollY += (targetEmojiScrollY - emojiScrollY) * 0.25f;
-	if (std::fabs(targetEmojiScrollY - emojiScrollY) < 0.5f) {
+	if (std::abs(targetEmojiScrollY - emojiScrollY) < 0.5f) {
 		emojiScrollY = targetEmojiScrollY;
 	}
 }
 
-void EmojiPicker::ensureSelectionVisible() {
-	int row = emojiIndex / emojisPerRow;
-	const float VISIBLE_H = 240.0f - HEADER_H;
-	float yStart = row * CELL_SIZE;
-	float yEnd = yStart + CELL_SIZE;
-
-	if (yStart < targetEmojiScrollY) {
-		targetEmojiScrollY = yStart;
-	} else if (yEnd > targetEmojiScrollY + VISIBLE_H) {
-		targetEmojiScrollY = yEnd - VISIBLE_H;
-	}
-}
-
-void EmojiPicker::render(C3D_RenderTarget *target, const Discord::Message *activeMsg) {
-	auto &emojiMgr = EmojiManager::getInstance();
-	const auto &categories = emojiMgr.getCategories();
-	const auto &allCodepoints = emojiMgr.getCodepoints();
-
-	if (categories.empty()) {
+void EmojiPicker::render(C3D_RenderTarget *, const Discord::Message *activeMsg) {
+	auto &manager = EmojiManager::getInstance();
+	auto &images = ImageManager::getInstance();
+	const int count = categoryCount();
+	if (count == 0) {
 		return;
 	}
+	const char *icons[] = {"reaction", "nature", "food", "gamecontroller", "bicycle",
+	                       "object", "heart", "flag", "boostgem", "folder"};
+	const float tabWidth = 320.0f / count;
 
-	drawRoundedRect(0, 0, 0.45f, 320, HEADER_H, 0.0f, ScreenManager::colorBackgroundLight());
-
-	const float tabW = 320.0f / 8.0f;
-	const char *tabIcons[] = {
-	    "romfs:/discord-icons/reaction.png", "romfs:/discord-icons/nature.png",
-	    "romfs:/discord-icons/food.png",     "romfs:/discord-icons/gamecontroller.png",
-	    "romfs:/discord-icons/bicycle.png",  "romfs:/discord-icons/object.png",
-	    "romfs:/discord-icons/heart.png",    "romfs:/discord-icons/flag.png",
-	};
-
-	for (int i = 0; i < 8; i++) {
-		C3D_Tex *tex = UI::ImageManager::getInstance().getLocalImage(tabIcons[i]);
-		if (tex) {
-			float iconSize = 16.0f;
-			Tex3DS_SubTexture subtex = {(u16)tex->width, (u16)tex->height, 0.0f, 1.0f, 1.0f, 0.0f};
-			C2D_Image img = {tex, &subtex};
+	drawRoundedRect(0, 0, 0.46f, 320, HEADER_H, 0, ScreenManager::colorBackgroundLight());
+	for (int i = 0; i < count; i++) {
+		const int icon = i < standardCategories() ? i % 8 : 8 + i - standardCategories();
+		const std::string path = std::string("romfs:/discord-icons/") + icons[icon] + ".png";
+		if (C3D_Tex *tex = images.getLocalImage(path)) {
+			Tex3DS_SubTexture sub = {(u16)tex->width, (u16)tex->height, 0, 1, 1, 0};
 			C2D_ImageTint tint;
-			C2D_PlainImageTint(
-			    &tint, (i == currentCategoryIndex) ? ScreenManager::colorWhite() : ScreenManager::colorText(), 1.0f);
-			C2D_DrawImageAt(img, i * tabW + (tabW - iconSize) / 2.0f, 9.0f, 0.47f, &tint, iconSize / tex->width,
-			                iconSize / tex->height);
+			C2D_PlainImageTint(&tint, i == currentCategoryIndex ? ScreenManager::colorWhite() :
+			                                                       ScreenManager::colorText(), 1.0f);
+			C2D_DrawImageAt({tex, &sub}, i * tabWidth + (tabWidth - 16) / 2, 9, 0.47f, &tint,
+			                16.0f / tex->width, 16.0f / tex->height);
 		}
 		if (i == currentCategoryIndex) {
-			drawRoundedRect(i * tabW, HEADER_H - 2, 0.47f, tabW, 2, 0.0f, ScreenManager::colorSelection());
+			drawRoundedRect(i * tabWidth, HEADER_H - 2, 0.47f, tabWidth, 2, 0, ScreenManager::colorSelection());
 		}
 	}
 
-	const auto &currentCat = categories[currentCategoryIndex];
-	const float VISIBLE_H = 240.0f - HEADER_H;
-	float gridW = emojisPerRow * CELL_SIZE;
-	float xOffset = (320.0f - gridW) / 2.0f;
-
-	int minRow = std::max(0, (int)(emojiScrollY / CELL_SIZE) - 1);
-	int maxRow = (int)((emojiScrollY + VISIBLE_H) / CELL_SIZE) + 2;
-	size_t startIndex = (size_t)minRow * emojisPerRow;
-	size_t endIndex = std::min(currentCat.emojiIndices.size(), (size_t)maxRow * emojisPerRow);
-
-	std::unordered_set<std::string> activeMsgReactedHexes;
-	if (activeMsg) {
-		for (const auto &r : activeMsg->reactions) {
-			if (r.me) {
-				if (r.emoji.hex.empty()) {
-					const_cast<Discord::Emoji &>(r.emoji).hex = Utils::Utf8::utf8ToHex(r.emoji.name);
-				}
-				activeMsgReactedHexes.insert(r.emoji.hex);
+	const bool serverEmoji = emojiTab();
+	const bool stickers = stickerTab();
+	const int cols = columns();
+	const float cell = cellSize();
+	const float height = visibleHeight();
+	const float xOffset = (320.0f - cols * cell) / 2;
+	const int start = (int)(emojiScrollY / cell) * cols;
+	const int end = std::min(itemCount(), ((int)((emojiScrollY + height) / cell) + 1) * cols);
+	for (int i = start; i < end; i++) {
+		const float x = xOffset + (i % cols) * cell;
+		const float y = HEADER_H + (i / cols) * cell - emojiScrollY;
+		if (i == emojiIndex) {
+			drawRoundedRect(x + 1, y + 1, 0.41f, cell - 2, cell - 2, 4, ScreenManager::colorSelection());
+		}
+		if (stickers) {
+			const auto url = guildStickers[i].cdnUrl();
+			const auto info = images.getImageInfo(url);
+			if (info.tex) {
+				drawGlyph(info.tex, info.originalW, info.originalH, x + 4, y + 4, cell - 8);
+				images.markDrawn(info.animation);
+			} else if (!info.failed) {
+				images.prefetch(url, 100, 100, Network::RequestPriority::BACKGROUND);
 			}
-		}
-	}
-
-	for (size_t i = startIndex; i < endIndex; i++) {
-		size_t globalIdx = currentCat.emojiIndices[i];
-		size_t row = i / (size_t)emojisPerRow;
-		size_t col = i % (size_t)emojisPerRow;
-		float x = xOffset + (float)col * CELL_SIZE;
-		float y = HEADER_H + (float)row * CELL_SIZE - emojiScrollY;
-
-		if (y + CELL_SIZE < HEADER_H || y > 240) {
 			continue;
 		}
 
-		bool isReacted = (activeMsgReactedHexes.count(allCodepoints[globalIdx]) > 0);
-
-		bool isSelected = (i == (size_t)emojiIndex);
-		if (isSelected) {
-			drawRoundedRect(x + 1, y + 1, 0.41f, CELL_SIZE - 2, CELL_SIZE - 2, 4.0f, C2D_Color32(110, 110, 115, 255));
-		}
-
-		if (isReacted) {
-			float pad = isSelected ? 3.0f : 2.0f;
-			drawRoundedRect(x + pad, y + pad, isSelected ? 0.415f : 0.405f, CELL_SIZE - pad * 2, CELL_SIZE - pad * 2,
-			                3.0f, ScreenManager::colorSelection() & 0xFFFFFF88);
-		}
-
-		EmojiManager::EmojiInfo info = emojiMgr.getTwemojiInfo(allCodepoints[globalIdx]);
-		if (info.tex) {
-			float scale = EMOJI_SIZE / info.originalW;
-			float dX = x + (CELL_SIZE - EMOJI_SIZE) / 2.0f;
-			float dY = y + (CELL_SIZE - EMOJI_SIZE) / 2.0f;
-			Tex3DS_SubTexture sub = {(u16)info.originalW,
-			                         (u16)info.originalH,
-			                         0.0f,
-			                         1.0f,
-			                         (float)info.originalW / info.tex->width,
-			                         1.0f - (float)info.originalH / info.tex->height};
-			C2D_DrawImageAt({info.tex, &sub}, dX, dY, 0.42f, nullptr, scale, scale);
+		EmojiManager::EmojiInfo info;
+		bool reacted = false;
+		if (serverEmoji) {
+			const auto &emoji = guildEmoji[i];
+			info = manager.getEmojiInfo(emoji.id, emoji.animated);
+			if (!info.tex) {
+				manager.prefetchEmoji(emoji.id, emoji.animated);
+			}
+			if (activeMsg) {
+				reacted = std::any_of(activeMsg->reactions.begin(), activeMsg->reactions.end(),
+				                      [&emoji](const auto &r) { return r.me && r.emoji.id == emoji.id; });
+			}
 		} else {
-			drawRoundedRect(x + 5, y + 5, 0.415f, CELL_SIZE - 10, CELL_SIZE - 10, 4.0f, C2D_Color32(50, 50, 55, 255));
+			const auto &hex = manager.getCodepoints()[manager.getCategories()[currentCategoryIndex].emojiIndices[i]];
+			info = manager.getTwemojiInfo(hex);
+			if (activeMsg) {
+				for (const auto &r : activeMsg->reactions) {
+					if (r.me && r.emoji.id.empty()) {
+						if (r.emoji.hex.empty()) {
+							r.emoji.hex = Utils::Utf8::utf8ToHex(r.emoji.name);
+						}
+						reacted |= r.emoji.hex == hex;
+					}
+				}
+			}
+		}
+		if (reacted) {
+			drawRoundedRect(x + 3, y + 3, 0.415f, cell - 6, cell - 6, 4, ScreenManager::colorAccent());
+		}
+		if (info.tex) {
+			drawGlyph(info.tex, info.originalW, info.originalH, x + 3, y + 3, cell - 6);
+			images.markDrawn(info.animation);
+		} else {
+			drawRoundedRect(x + 6, y + 6, 0.416f, cell - 12, cell - 12, 3, ScreenManager::colorBackgroundLight());
 		}
 	}
 
-	int rowsCount = (currentCat.emojiIndices.size() + emojisPerRow - 1) / emojisPerRow;
-	float totalH = rowsCount * CELL_SIZE;
-	if (totalH > VISIBLE_H) {
-		float barH = std::max(10.0f, (VISIBLE_H / totalH) * VISIBLE_H);
-		float barY = HEADER_H + (emojiScrollY / (totalH - VISIBLE_H)) * (VISIBLE_H - barH);
-		drawRoundedRect(316, barY, 0.49f, 3, barH, 1.5f, C2D_Color32(150, 150, 150, 120));
+	const float content = (itemCount() + cols - 1) / cols * cell;
+	if (content > height) {
+		const float bar = std::max(10.0f, (height / content) * height);
+		const float y = HEADER_H + (emojiScrollY / (content - height)) * (height - bar);
+		drawRoundedRect(316, y, 0.49f, 3, bar, 1.5f, C2D_Color32(150, 150, 150, 120));
+	}
+
+	if (serverEmoji || stickers) {
+		drawRoundedRect(0, 240 - FOOTER_H, 0.46f, 320, FOOTER_H, 0, ScreenManager::colorBackgroundLight());
+		std::string label = guildName;
+		if (itemCount() > 0) {
+			label += "  " + (stickers ? guildStickers[emojiIndex].name : ":" + guildEmoji[emojiIndex].name + ":");
+		} else {
+			label += "  " + TR(loadingGuild ? "common.loading" :
+			                    (stickers ? stickersLoaded : emojiLoaded) ? "media.empty" : "media.load_error");
+		}
+		std::string actions;
+		if (stickers && itemCount() > 0) {
+			actions = "\uE000: " + TR("common.send");
+		}
+		if (showServerSwitch) {
+			actions += (actions.empty() ? "" : "   ") + std::string("\uE002: ") + TR("expression.server");
+		}
+		const float actionWidth = measureText(actions, 0.39f, 0.39f);
+		drawRichText(8, 222, 0.48f, 0.39f, 0.39f, ScreenManager::colorText(),
+		             getTruncatedRichText(label, 294 - actionWidth, 0.39f, 0.39f));
+		drawText(312 - actionWidth, 222, 0.48f, 0.39f, 0.39f, ScreenManager::colorText(), actions);
 	}
 }
 

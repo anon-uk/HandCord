@@ -152,9 +152,13 @@ bool fitsInHeap(size_t bytes) {
 }
 
 size_t receiveBody(void *contents, size_t size, size_t nmemb, void *userp) {
-	auto *body = static_cast<std::string *>(userp);
+	auto &response = *static_cast<HttpResponse *>(userp);
+	auto *body = &response.body;
 	const size_t len = size * nmemb;
 	const size_t needed = body->size() + len;
+	if (response.bodyLimit && needed > response.bodyLimit) {
+		return 0;
+	}
 
 	if (needed > body->capacity() && !fitsInHeap(std::max(needed, body->capacity() * 2))) {
 		Logger::log("[HTTP] Body of over %zu bytes does not fit in memory", needed);
@@ -190,6 +194,9 @@ size_t receiveHeader(char *line, size_t size, size_t nitems, void *userdata) {
 		response->retryAfter = headerValue(line, len, 11);
 	} else if (headerIs(line, len, "Content-Length")) {
 		const size_t length = strtoul(line + 15, nullptr, 10);
+		if (response->bodyLimit && length > response->bodyLimit) {
+			return 0;
+		}
 		if (fitsInHeap(length)) {
 			response->body.reserve(length);
 		}
@@ -228,6 +235,11 @@ void initHttpDefaults() {
 
 curl_slist *prepareTransfer(CURL *easy, const HttpRequest &request, HttpResponse &response) {
 	curl_easy_reset(easy);
+	response.bodyLimit = request.responseLimit;
+	if (request.responseLimit) {
+		curl_easy_setopt(easy, CURLOPT_PROTOCOLS_STR, "https");
+		curl_easy_setopt(easy, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+	}
 
 	curl_easy_setopt(easy, CURLOPT_URL, request.url.c_str());
 	curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
@@ -262,7 +274,7 @@ curl_slist *prepareTransfer(CURL *easy, const HttpRequest &request, HttpResponse
 	}
 
 	curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, receiveBody);
-	curl_easy_setopt(easy, CURLOPT_WRITEDATA, &response.body);
+	curl_easy_setopt(easy, CURLOPT_WRITEDATA, &response);
 	curl_easy_setopt(easy, CURLOPT_HEADERFUNCTION, receiveHeader);
 	curl_easy_setopt(easy, CURLOPT_HEADERDATA, &response);
 

@@ -31,6 +31,7 @@ class SoundPlayer {
 
 	void init();
 	void shutdown();
+	bool isReady() const { return ready; }
 
 	void play(Sound sound);
 	void stop();

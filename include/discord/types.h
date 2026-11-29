@@ -168,6 +168,7 @@ struct Embed {
 	int thumbnail_width = 0;
 	int thumbnail_height = 0;
 	std::string gif_url;
+	std::string video_url;
 	std::string provider_name;
 	std::string type;
 	std::string timestamp;
@@ -194,6 +195,11 @@ struct Sticker {
 	std::string id;
 	std::string name;
 	int format_type = 0;
+
+	std::string cdnUrl() const {
+		const char *ext = format_type == 3 ? ".json" : format_type == 4 ? ".gif" : ".png";
+		return "https://cdn.discordapp.com/stickers/" + id + ext;
+	}
 };
 
 struct Emoji {

@@ -201,6 +201,9 @@ class DiscordClient {
 	void sendAttachment(const std::string &channelId, const std::string &path, const std::string &caption,
 	                    SendMessageCallback cb);
 	void searchGifs(const std::string &query, std::function<void(std::vector<GifResult>, bool)> cb);
+	void sendSticker(const std::string &channelId, const std::string &stickerId, SendMessageCallback cb,
+	                 const std::string &nonce);
+	void fetchGuildStickers(const std::string &guildId, std::function<void(std::vector<Sticker>, bool)> cb);
 	void fetchGuildEmojis(const std::string &guildId, std::function<void(std::vector<Emoji>, bool)> cb);
 	void sendMessageAsync(const std::string &channelId, const std::string &content, SuccessCallback cb);
 	void sendReply(const std::string &channelId, const std::string &content, const std::string &replyId,
@@ -373,7 +376,8 @@ class DiscordClient {
 	bool hasQueuedReactionLocked(const std::string &messageId, const Emoji &emoji);
 
 	void postMessage(const std::string &channelId, const std::string &content, const std::string &nonce,
-	                 const std::string &replyId, SendMessageCallback cb, const std::string &attachmentPath = "");
+	                 const std::string &replyId, SendMessageCallback cb, const std::string &attachmentPath = "",
+	                 const std::string &stickerId = "");
 
 	std::vector<Message> parseMessages(const std::string &json);
 	Message parseSingleMessage(const rapidjson::Value &d);

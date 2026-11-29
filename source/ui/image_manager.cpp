@@ -31,6 +31,25 @@ bool isDiscordMedia(const std::string &url) {
 	       url.find("media.discordapp.net") != std::string::npos || url.find("images-ext-") != std::string::npos;
 }
 
+bool isKlipyPage(const std::string &url) { return url.rfind("https://klipy.com/gifs/", 0) == 0; }
+
+std::string klipyGif(const std::string &html) {
+	const std::string tag = "<meta property=\"og:image\" content=\"";
+	for (size_t at = html.find(tag); at != std::string::npos; at = html.find(tag, at + tag.size())) {
+		const size_t start = at + tag.size();
+		const size_t end = html.find('"', start);
+		if (end == std::string::npos || end - start > 1024) {
+			continue;
+		}
+		auto url = html.substr(start, end - start);
+		if ((url.rfind("https://static.klipy.com/", 0) == 0 ||
+		     url.rfind("https://static2.klipy.com/", 0) == 0) && Utils::Gif::hasGifPath(url)) {
+			return url;
+		}
+	}
+	return "";
+}
+
 bool isEmoji(const std::string &url) { return url.find("/emojis/") != std::string::npos; }
 
 } // namespace
@@ -339,12 +358,14 @@ void ImageManager::prefetch(const std::string &url, int origW, int origH, Networ
 	}
 
 	const bool lottie = Utils::Lottie::hasLottiePath(url);
+	const bool stickerPng = url.rfind("https://cdn.discordapp.com/stickers/", 0) == 0 &&
+	                        url.size() >= 4 && url.compare(url.size() - 4, 4, ".png") == 0;
 	const int animatedDim = std::max(origW, origH) > 0 ? std::min(std::max(origW, origH), Utils::Image::maxAnimatedDim())
 	                                                  : Utils::Image::maxAnimatedDim();
 	std::string optimizedUrl = url;
 
 	// media.discordapp.net answers 400 for Lottie stickers.
-	if (!lottie && optimizedUrl.find("cdn.discordapp.com") != std::string::npos) {
+	if (!lottie && !stickerPng && optimizedUrl.find("cdn.discordapp.com") != std::string::npos) {
 		size_t pos = optimizedUrl.find("cdn.discordapp.com");
 		optimizedUrl.replace(pos, 18, "media.discordapp.net");
 	}
@@ -398,9 +419,8 @@ void ImageManager::prefetch(const std::string &url, int origW, int origH, Networ
 		}
 	}
 
-	int sessionId = currentSessionId;
-	Network::NetworkManager::getInstance().enqueue(
-	    optimizedUrl, "GET", "", priority, [this, url, sessionId, priority, animatedDim](Network::HttpResponse &resp) {
+	const int sessionId = currentSessionId;
+	auto onImage = [this, url, sessionId, priority, animatedDim](Network::HttpResponse &resp) {
 		    if (currentSessionId != sessionId) {
 			    return;
 		    }
@@ -434,7 +454,33 @@ void ImageManager::prefetch(const std::string &url, int origW, int origH, Networ
 			    textureCache[url] = info;
 			    fetchingUrls.erase(url);
 		    }
-	    });
+	    };
+	auto &network = Network::NetworkManager::getInstance();
+	if (!isKlipyPage(url)) {
+		network.enqueue(optimizedUrl, "GET", "", priority, std::move(onImage));
+		return;
+	}
+
+	Network::HttpRequest page{url, "GET", "", {}, 20, {}, 768 * 1024};
+	if (!network.enqueue(std::move(page), priority,
+	                     [this, sessionId, priority, onImage](Network::HttpResponse &resp) {
+		                     if (currentSessionId != sessionId) {
+			                     return;
+		                     }
+		                     std::string gif = resp.success ? klipyGif(resp.body) : "";
+		                     if (!gif.empty()) {
+			                     const auto limit = Utils::Image::maxAnimatedBytes();
+			                     Network::HttpRequest image{std::move(gif), "GET", "", {}, 20, {}, limit};
+			                     if (Network::NetworkManager::getInstance().enqueue(std::move(image), priority, onImage)) {
+				                     return;
+			                     }
+		                     }
+		                     resp.success = false;
+		                     onImage(resp);
+	                     })) {
+		Network::HttpResponse response;
+		onImage(response);
+	}
 }
 
 bool ImageManager::retryAsStill(const std::string &url, Network::RequestPriority priority) {

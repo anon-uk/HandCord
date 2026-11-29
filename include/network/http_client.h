@@ -14,6 +14,7 @@ struct HttpResponse {
 	std::string retryAfter;
 	bool success = false;
 	std::string error;
+	size_t bodyLimit = 0;
 };
 
 struct HttpRequest {
@@ -23,6 +24,7 @@ struct HttpRequest {
 	std::map<std::string, std::string> headers;
 	long timeoutSeconds;
 	std::string attachmentPath;
+	size_t responseLimit = 0;
 };
 
 const std::string &clientProperties();

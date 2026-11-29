@@ -4,6 +4,7 @@
 #include "discord/types.h"
 #include "ui/screen_manager.h"
 #include "ui/emoji_picker.h"
+#include "ui/media_player.h"
 #include "ui/markdown_renderer.h"
 #include <memory>
 #include <mutex>
@@ -186,12 +187,11 @@ class MessageScreen : public Screen {
 
 	std::unique_ptr<EmojiPicker> emojiPicker;
 
-	enum class MediaMode { CLOSED, MENU, GIFS, EMOJIS, REACTIONS, FILES };
+	enum class MediaMode { CLOSED, MENU, GIFS, FILES, PLAYBACK, EXPRESSION_GUILDS };
 	struct MediaItem {
 		std::string label;
 		std::string value;
 		std::string previewUrl;
-		Discord::Emoji emoji;
 		bool directory = false;
 	};
 	struct MediaResults {
@@ -217,11 +217,25 @@ class MessageScreen : public Screen {
 	int mediaTapIndex = -1;
 	std::string mediaStatus;
 	std::string mediaDirectory = "sdmc:/";
-	std::string mediaReactionMessageId;
 
 	bool canOpenComposer() const;
 	void openComposer();
-	void openServerEmojis(const std::string &reactionMessageId = "");
+	void openEmojiPicker(bool composing, bool serverTab = false);
+	void chooseExpressionGuild();
+	void loadGuildExpressions();
+	std::string expressionGuildId;
+	void updateGuildExpressions();
+	bool composingEmoji = false;
+	bool openDraftFromEmoji = false;
+	struct GuildExpressions {
+		std::mutex mutex;
+		int pending = 2;
+		bool emojiLoaded = false;
+		bool stickersLoaded = false;
+		std::vector<Discord::Emoji> emoji;
+		std::vector<Discord::Sticker> stickers;
+	};
+	std::shared_ptr<GuildExpressions> guildExpressions;
 	void openGifSearch(std::unique_lock<std::recursive_mutex> &lock);
 	void browseFiles(const std::string &directory);
 	void updateMedia(u32 kDown, u32 kHeld, std::unique_lock<std::recursive_mutex> &lock);
@@ -229,7 +243,9 @@ class MessageScreen : public Screen {
 	void selectMediaItem(const MediaItem &item, std::unique_lock<std::recursive_mutex> &lock);
 	void uploadFile(const std::string &path, const std::string &name, std::unique_lock<std::recursive_mutex> &lock);
 	void finishUpload();
-	void sendComposedMessage(const std::string &content);
+	std::vector<MediaItem> playableMedia(const Discord::Message &msg) const;
+	std::unique_ptr<MediaPlayer> mediaPlayer;
+	void sendComposedMessage(const std::string &content, const Discord::Sticker *sticker = nullptr);
 
 	void renderMenu();
 	std::unordered_set<std::string> getVisibleTwemojis();

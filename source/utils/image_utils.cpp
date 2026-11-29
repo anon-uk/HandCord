@@ -200,6 +200,30 @@ TiledData decodeToTiled(const unsigned char *data, size_t size, int maxWidth, in
 	return result;
 }
 
+TiledData tileRgba(const uint8_t *pixels, int w, int h, int stride) {
+	int p2w = 8, p2h = 8;
+	while (p2w < w) {
+		p2w *= 2;
+	}
+	while (p2h < h) {
+		p2h *= 2;
+	}
+	const size_t bytes = (size_t)p2w * p2h * 4;
+	auto *tiled = static_cast<u32 *>(calloc(1, bytes));
+	if (!tiled) {
+		return {};
+	}
+	for (int y = 0; y < h; ++y) {
+		const auto *src = reinterpret_cast<const u32 *>(pixels + y * stride);
+		auto *row = tiled + (y >> 3) * p2w * 8;
+		const int *morton = &mortonTable[(y & 7) << 3];
+		for (int x = 0; x < w; ++x) {
+			row[(x >> 3) * 64 + morton[x & 7]] = __builtin_bswap32(src[x]);
+		}
+	}
+	return {tiled, w, h, p2w, p2h, bytes};
+}
+
 C3D_Tex *createTexture(const TiledData &tiled) {
 	C3D_Tex *tex = (C3D_Tex *)malloc(sizeof(C3D_Tex));
 	if (!tex) {
