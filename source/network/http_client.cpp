@@ -10,6 +10,7 @@
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <utils/base64_utils.h>
 #include <utils/system_utils.h>
 #include <vector>
@@ -133,6 +134,9 @@ curl_slist *buildHeaderList(const HttpRequest &request) {
 	curl_slist *list = nullptr;
 
 	for (const DefaultHeader &header : defaultHeaders) {
+		if (!request.attachmentPath.empty() && header.name == "Content-Type") {
+			continue;
+		}
 		if ((discord || !header.discordOnly) && request.headers.find(header.name) == request.headers.end()) {
 			list = curl_slist_append(list, header.line.c_str());
 		}
@@ -228,7 +232,7 @@ curl_slist *prepareTransfer(CURL *easy, const HttpRequest &request, HttpResponse
 	curl_easy_setopt(easy, CURLOPT_URL, request.url.c_str());
 	curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
 	curl_easy_setopt(easy, CURLOPT_TIMEOUT, request.timeoutSeconds);
-	curl_easy_setopt(easy, CURLOPT_FOLLOWLOCATION, 1L);
+	curl_easy_setopt(easy, CURLOPT_FOLLOWLOCATION, request.attachmentPath.empty() ? 1L : 0L);
 	curl_easy_setopt(easy, CURLOPT_MAXREDIRS, MAX_REDIRECTS);
 	curl_easy_setopt(easy, CURLOPT_TCP_KEEPALIVE, 1L);
 	curl_easy_setopt(easy, CURLOPT_TCP_KEEPIDLE, KEEPALIVE_IDLE_SECONDS);
@@ -251,7 +255,8 @@ curl_slist *prepareTransfer(CURL *easy, const HttpRequest &request, HttpResponse
 	} else if (method != "GET") {
 		curl_easy_setopt(easy, CURLOPT_CUSTOMREQUEST, method.c_str());
 	}
-	if (method == "POST" || method == "PATCH" || (method != "GET" && !request.body.empty())) {
+	if (request.attachmentPath.empty() &&
+	    (method == "POST" || method == "PATCH" || (method != "GET" && !request.body.empty()))) {
 		curl_easy_setopt(easy, CURLOPT_POSTFIELDS, request.body.c_str());
 		curl_easy_setopt(easy, CURLOPT_POSTFIELDSIZE, (long)request.body.length());
 	}
@@ -266,9 +271,37 @@ curl_slist *prepareTransfer(CURL *easy, const HttpRequest &request, HttpResponse
 	return headers;
 }
 
+CURLcode prepareAttachment(CURL *easy, const HttpRequest &request, curl_mime *&mime) {
+	struct stat info {};
+	if (stat(request.attachmentPath.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) {
+		return CURLE_READ_ERROR;
+	}
+	if (info.st_size > MAX_ATTACHMENT_BYTES) {
+		return CURLE_FILESIZE_EXCEEDED;
+	}
+
+	mime = curl_mime_init(easy);
+	curl_mimepart *payload = mime ? curl_mime_addpart(mime) : nullptr;
+	curl_mimepart *file = payload ? curl_mime_addpart(mime) : nullptr;
+	if (!file) {
+		return CURLE_OUT_OF_MEMORY;
+	}
+	CURLcode result = curl_mime_filedata(file, request.attachmentPath.c_str());
+	if (result != CURLE_OK) {
+		return result;
+	}
+	if (curl_mime_name(payload, "payload_json") != CURLE_OK ||
+	    curl_mime_data(payload, request.body.data(), request.body.size()) != CURLE_OK ||
+	    curl_mime_type(payload, "application/json") != CURLE_OK ||
+	    curl_mime_name(file, "files[0]") != CURLE_OK) {
+		return CURLE_OUT_OF_MEMORY;
+	}
+	return curl_easy_setopt(easy, CURLOPT_MIMEPOST, mime);
+}
+
 HttpResponse HttpClient::perform(const std::string &url, const std::string &method, const std::string &body,
                                  const std::map<std::string, std::string> &extraHeaders) {
-	HttpRequest request{url, method, body, extraHeaders, timeout > 0 ? timeout : HTTP_TIMEOUT_SECONDS};
+	HttpRequest request{url, method, body, extraHeaders, timeout > 0 ? timeout : HTTP_TIMEOUT_SECONDS, {}};
 	if (!authToken.empty()) {
 		request.headers["Authorization"] = authToken;
 	}

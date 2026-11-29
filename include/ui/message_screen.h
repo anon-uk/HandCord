@@ -186,6 +186,51 @@ class MessageScreen : public Screen {
 
 	std::unique_ptr<EmojiPicker> emojiPicker;
 
+	enum class MediaMode { CLOSED, MENU, GIFS, EMOJIS, REACTIONS, FILES };
+	struct MediaItem {
+		std::string label;
+		std::string value;
+		std::string previewUrl;
+		Discord::Emoji emoji;
+		bool directory = false;
+	};
+	struct MediaResults {
+		std::mutex mutex;
+		bool done = false;
+		bool success = false;
+		std::vector<MediaItem> items;
+	};
+	struct UploadResult {
+		std::mutex mutex;
+		bool done = false;
+		bool success = false;
+		int code = 0;
+		Discord::Message message;
+	};
+
+	MediaMode mediaMode = MediaMode::CLOSED;
+	std::vector<MediaItem> mediaItems;
+	std::shared_ptr<MediaResults> mediaResults;
+	std::shared_ptr<UploadResult> uploadResult;
+	int mediaIndex = 0;
+	int mediaFirst = 0;
+	int mediaTapIndex = -1;
+	std::string mediaStatus;
+	std::string mediaDirectory = "sdmc:/";
+	std::string mediaReactionMessageId;
+
+	bool canOpenComposer() const;
+	void openComposer();
+	void openServerEmojis(const std::string &reactionMessageId = "");
+	void openGifSearch(std::unique_lock<std::recursive_mutex> &lock);
+	void browseFiles(const std::string &directory);
+	void updateMedia(u32 kDown, u32 kHeld, std::unique_lock<std::recursive_mutex> &lock);
+	void renderMedia();
+	void selectMediaItem(const MediaItem &item, std::unique_lock<std::recursive_mutex> &lock);
+	void uploadFile(const std::string &path, const std::string &name, std::unique_lock<std::recursive_mutex> &lock);
+	void finishUpload();
+	void sendComposedMessage(const std::string &content);
+
 	void renderMenu();
 	std::unordered_set<std::string> getVisibleTwemojis();
 

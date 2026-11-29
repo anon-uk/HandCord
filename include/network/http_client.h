@@ -22,10 +22,13 @@ struct HttpRequest {
 	std::string body;
 	std::map<std::string, std::string> headers;
 	long timeoutSeconds;
+	std::string attachmentPath;
 };
 
 const std::string &clientProperties();
 void initHttpDefaults();
+constexpr long MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+CURLcode prepareAttachment(CURL *easy, const HttpRequest &request, curl_mime *&mime);
 curl_slist *prepareTransfer(CURL *easy, const HttpRequest &request, HttpResponse &response);
 
 class HttpClient {

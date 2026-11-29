@@ -205,6 +205,12 @@ struct Emoji {
 	bool matches(const Emoji &other) const { return id == other.id && name == other.name; }
 };
 
+struct GifResult {
+	std::string title;
+	std::string url;
+	std::string previewUrl;
+};
+
 struct Reaction {
 	Emoji emoji;
 	int count = 0;

@@ -23,7 +23,7 @@ This software is provided **"as is"**, and you use it at your own risk. The use 
 
 ## Features
 - QR code and email/password authentication
-- Text messaging with emoji, attachments, embeds, reactions, and replies
+- Text messaging with GIF search, server emoji, SD card attachments, embeds, reactions, and replies
 - Multi-account support
 - Server, channel, and forum thread navigation
 - Customizable [themes](THEME_FORMAT.md) and internationalization (EN/JA)
@@ -33,6 +33,13 @@ TriCord supports custom themes. You can create your own theme by following the *
 Check out the [TriCord-Themes](https://github.com/2b-zipper/TriCord-Themes) repository for sample themes.
 
 ## Installation
+
+On a modded 3DS, open **FBI → Remote Install → Scan QR Code** and scan this code for the TriCord Media CIA. It uses the existing TriCord title ID, so installing it replaces the installed TriCord app.
+
+![FBI QR code for the TriCord Media CIA](screenshots/fbi-cia-qr.png)
+
+The CIA and Homebrew Launcher build are also available in the [HandCord release](https://github.com/anon-uk/HandCord/releases/tag/v0.6.1-media.1).
+
 1. Download the latest release (CIA or 3DSX)
 2. Install via FBI (CIA) or place in `/3ds/` (3DSX)
 3. Launch and log in with QR code or email/password
@@ -99,6 +106,10 @@ Output: `TriCord.3dsx`, `TriCord.cia`, `TriCord.elf`
 
 **Message View**
 - D-Pad: Scroll | B: Back | X: Open Menu | Y: Text input
+- Tap **+** on the bottom screen or hold **L** and press **Y** for GIF search, server emoji, and file attachments.
+- In the GIF picker, select a result to preview it, press **A** to send, or press **Y** to search again.
+- Pick a server emoji to insert it into your draft. To react with one, press **X** on a message and select **React with server emoji**.
+- Choose a file from the SD card, optionally write a caption, then select **Send**. TriCord supports one file per message up to 10 MiB, subject to Discord's upload limits and channel permissions.
 
 **General**
 - Start: Exit the app | Select: Open the hamburger menu | L+R: Toggle Debug Log | R+L: Toggle Stats Overlay

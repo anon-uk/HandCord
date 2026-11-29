@@ -31,6 +31,7 @@ struct NetworkManager::Transfer {
 	HttpResponse response;
 	CURL *easy = nullptr;
 	curl_slist *headers = nullptr;
+	curl_mime *mime = nullptr;
 };
 
 NetworkManager::NetworkManager() = default;
@@ -95,12 +96,16 @@ bool NetworkManager::submit(std::unique_ptr<Transfer> transfer) {
 
 void NetworkManager::enqueue(std::string url, std::string method, std::string body, RequestPriority priority,
                              ResponseCallback callback, std::map<std::string, std::string> extraHeaders) {
+	enqueue({std::move(url), std::move(method), std::move(body), std::move(extraHeaders),
+	         HTTP_TIMEOUT_SECONDS, {}}, priority, std::move(callback));
+}
+
+bool NetworkManager::enqueue(HttpRequest request, RequestPriority priority, ResponseCallback callback) {
 	auto transfer = std::make_unique<Transfer>();
-	transfer->request = {std::move(url), std::move(method), std::move(body), std::move(extraHeaders),
-	                     HTTP_TIMEOUT_SECONDS};
+	transfer->request = std::move(request);
 	transfer->priority = (int)priority;
 	transfer->callback = std::move(callback);
-	submit(std::move(transfer));
+	return submit(std::move(transfer));
 }
 
 HttpResponse NetworkManager::perform(HttpRequest request) {
@@ -181,6 +186,13 @@ void NetworkManager::startQueued() {
 
 		transfer->easy = easy;
 		transfer->headers = prepareTransfer(easy, transfer->request, transfer->response);
+		if (!transfer->request.attachmentPath.empty()) {
+			CURLcode result = prepareAttachment(easy, transfer->request, transfer->mime);
+			if (result != CURLE_OK) {
+				finish(std::move(transfer), result);
+				continue;
+			}
+		}
 		curl_multi_add_handle(multi, easy);
 		active.push_back(std::move(transfer));
 	}
@@ -198,6 +210,8 @@ void NetworkManager::finish(std::unique_ptr<Transfer> transfer, CURLcode result)
 	if (transfer->easy) {
 		curl_multi_remove_handle(multi, transfer->easy);
 		curl_slist_free_all(transfer->headers);
+		curl_easy_reset(transfer->easy);
+		curl_mime_free(transfer->mime);
 		idleHandles.push_back(transfer->easy);
 		transfer->easy = nullptr;
 	}
@@ -246,6 +260,7 @@ void NetworkManager::failAll() {
 		curl_multi_remove_handle(multi, transfer->easy);
 		curl_slist_free_all(transfer->headers);
 		curl_easy_cleanup(transfer->easy);
+		curl_mime_free(transfer->mime);
 		if (transfer->waiter) {
 			transfer->waiter->response.error = "Network is shutting down";
 			LightEvent_Signal(&transfer->waiter->done);

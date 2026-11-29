@@ -31,6 +31,7 @@ class NetworkManager {
 	void enqueue(std::string url, std::string method, std::string body, RequestPriority priority,
 	             ResponseCallback callback, std::map<std::string, std::string> extraHeaders = {});
 
+	bool enqueue(HttpRequest request, RequestPriority priority, ResponseCallback callback);
 	HttpResponse perform(HttpRequest request);
 
 	void getQueueDepths(size_t &realtime, size_t &interactive, size_t &background);

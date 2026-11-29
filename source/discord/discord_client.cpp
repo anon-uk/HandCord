@@ -3807,9 +3807,107 @@ void DiscordClient::sendReply(const std::string &channelId, const std::string &c
 	postMessage(channelId, content, nonce, replyId, cb);
 }
 
+void DiscordClient::sendAttachment(const std::string &channelId, const std::string &path,
+                                   const std::string &caption, SendMessageCallback cb) {
+	postMessage(channelId, caption, "", "", std::move(cb), path);
+}
+
+void DiscordClient::searchGifs(const std::string &query, std::function<void(std::vector<GifResult>, bool)> cb) {
+	std::string locale = Config::getInstance().getLanguage();
+	std::replace(locale.begin(), locale.end(), '_', '-');
+	Network::HttpRequest request{
+	    "https://discord.com/api/v10/gifs/search?media_format=nanogif&limit=20&locale=" + urlEncode(locale) +
+	        "&q=" + urlEncode(query),
+	    "GET", "", {}, HTTP_TIMEOUT_SECONDS, {}};
+	bool queued = Network::NetworkManager::getInstance().enqueue(
+	    std::move(request), Network::RequestPriority::INTERACTIVE, [cb](const Network::HttpResponse &resp) {
+		    rapidjson::Document doc;
+		    if (resp.success) {
+			    doc.Parse(resp.body.c_str());
+		    }
+		    std::vector<GifResult> results;
+		    if (doc.IsArray()) {
+			    for (const auto &item : doc.GetArray()) {
+				    if (!item.IsObject()) {
+					    continue;
+				    }
+				    auto url = Utils::Json::getString(item, "url");
+				    auto preview = Utils::Json::getString(item, "src");
+				    if (url.compare(0, 8, "https://") != 0 || url.find_first_of(" \r\n\t") != std::string::npos) {
+					    continue;
+				    }
+				    // This unauthenticated picker only downloads small previews from its GIF provider.
+				    if (preview.rfind("https://static.klipy.com/", 0) != 0 &&
+				        preview.rfind("https://media.tenor.com/", 0) != 0) {
+					    preview.clear();
+				    }
+				    results.push_back({Utils::Json::getString(item, "title"), std::move(url), std::move(preview)});
+				    if (results.size() == 20) {
+					    break;
+				    }
+			    }
+		    }
+		    cb(std::move(results), doc.IsArray());
+	    });
+	if (!queued) {
+		cb({}, false);
+	}
+}
+
+void DiscordClient::fetchGuildEmojis(const std::string &guildId, std::function<void(std::vector<Emoji>, bool)> cb) {
+	std::lock_guard<std::recursive_mutex> lock(clientMutex);
+	const Guild *guild = getGuildPtr(guildId);
+	if (!guild || token.empty()) {
+		cb({}, false);
+		return;
+	}
+	Network::HttpRequest request{"https://discord.com/api/v10/guilds/" + guildId + "/emojis",
+	                             "GET", "", {{"Authorization", token}}, HTTP_TIMEOUT_SECONDS, {}};
+	bool queued = Network::NetworkManager::getInstance().enqueue(
+	    std::move(request), Network::RequestPriority::INTERACTIVE,
+	    [cb, roles = guild->myRoles](const Network::HttpResponse &resp) {
+		    rapidjson::Document doc;
+		    if (resp.success) {
+			    doc.Parse(resp.body.c_str());
+		    }
+		    std::vector<Emoji> results;
+		    if (doc.IsArray()) {
+			    for (const auto &item : doc.GetArray()) {
+				    if (!item.IsObject() || !Utils::Json::getBool(item, "available", true)) {
+					    continue;
+				    }
+				    auto restriction = item.FindMember("roles");
+				    if (restriction != item.MemberEnd() && restriction->value.IsArray() &&
+				        !restriction->value.Empty()) {
+					    const auto allowedRoles = restriction->value.GetArray();
+					    if (std::none_of(allowedRoles.begin(), allowedRoles.end(), [&roles](const auto &role) {
+						        return role.IsString() &&
+						               std::find(roles.begin(), roles.end(), role.GetString()) != roles.end();
+					        })) {
+						    continue;
+					    }
+				    }
+				    auto emoji = parseEmojiObject(item);
+				    if (!emoji.name.empty() && !emoji.id.empty()) {
+					    results.push_back(std::move(emoji));
+				    }
+			    }
+			    std::sort(results.begin(), results.end(),
+			              [](const Emoji &a, const Emoji &b) { return a.name < b.name; });
+		    }
+		    cb(std::move(results), doc.IsArray());
+	    });
+	if (!queued) {
+		cb({}, false);
+	}
+}
+
 void DiscordClient::postMessage(const std::string &channelId, const std::string &content, const std::string &nonce,
-                                const std::string &replyId, SendMessageCallback cb) {
-	if (token.empty() || channelId.empty() || content.empty()) {
+                                const std::string &replyId, SendMessageCallback cb, const std::string &attachmentPath) {
+	if (token.empty() || channelId.empty() || (content.empty() && attachmentPath.empty())) {
+		if (cb) {
+			cb(Message(), false, 0);
+		}
 		return;
 	}
 
@@ -3842,8 +3940,13 @@ void DiscordClient::postMessage(const std::string &channelId, const std::string 
 	writer.Int(0);
 	writer.EndObject();
 
-	Network::NetworkManager::getInstance().enqueue(
-	    url, "POST", s.GetString(), Network::RequestPriority::REALTIME,
+	Network::HttpRequest request{std::move(url), "POST", s.GetString(),
+	                             {{"Authorization", token},
+	                              {"X-Context-Properties", "eyJsb2NhdGlvbiI6ImNoYXRfaW5wdXQifQ=="}},
+	                             attachmentPath.empty() ? HTTP_TIMEOUT_SECONDS : 180, attachmentPath};
+	bool queued = Network::NetworkManager::getInstance().enqueue(
+	    std::move(request), attachmentPath.empty() ? Network::RequestPriority::REALTIME
+	                                               : Network::RequestPriority::BACKGROUND,
 	    [this, cb](const Network::HttpResponse &resp) {
 		    if (!resp.success || resp.statusCode >= 400) {
 			    Logger::log("Failed to post message: %d (%s)", (int)resp.statusCode, resp.error.c_str());
@@ -3855,10 +3958,10 @@ void DiscordClient::postMessage(const std::string &channelId, const std::string 
 		    if (cb) {
 			    cb(parseSingleMessage(resp.body), true, (int)resp.statusCode);
 		    }
-	    },
-	    {{"Authorization", token},
-	     {"Content-Type", "application/json"},
-	     {"X-Context-Properties", "eyJsb2NhdGlvbiI6ImNoYXRfaW5wdXQifQ=="}});
+	    });
+	if (!queued && cb) {
+		cb(Message(), false, 0);
+	}
 }
 
 void DiscordClient::sendMessageAsync(const std::string &channelId, const std::string &content, SuccessCallback cb) {
