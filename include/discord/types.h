@@ -16,8 +16,24 @@ struct User {
 	std::string discriminator;
 	std::string global_name;
 	std::string avatar;
+	std::string customStatus;
 	bool bot = false;
 	UserStatus status = UserStatus::UNKNOWN;
+};
+
+struct Relationship {
+	std::string id;
+	int type = 0; // 1=Friend, 2=Blocked, 3=Incoming, 4=Outgoing
+	User user;
+};
+
+struct InviteInfo {
+	std::string code;
+	std::string guildId;
+	std::string guildName;
+	std::string channelName;
+	int memberCount = 0;
+	int presenceCount = 0;
 };
 
 struct Overwrite {
@@ -31,6 +47,12 @@ struct UserProfile {
 	std::string userId;
 	std::string bio;
 	std::string pronouns;
+	std::string banner;
+	std::string guildNickname;
+	std::string joinedAt;
+	int accentColor = 0;
+	int mutualGuildCount = 0;
+	std::vector<std::string> roleIds;
 	bool loaded = false;
 };
 
@@ -78,6 +100,8 @@ struct Member {
 	std::string username;
 	std::string globalName;
 	std::string avatar;
+	std::string customStatus;
+	UserStatus status = UserStatus::OFFLINE;
 	std::vector<std::string> role_ids;
 };
 
@@ -388,6 +412,7 @@ struct Message {
 	bool showsReplyPreview() const { return type == 19 && !referencedAuthorName.empty(); }
 	bool showsCommandLine() const { return !interactionName.empty() && !showsReplyPreview(); }
 
+	bool pinned = false;
 	bool isForwarded = false;
 	std::string originalAuthorName;
 	std::string originalAuthorAvatar;

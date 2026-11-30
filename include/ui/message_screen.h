@@ -187,7 +187,23 @@ class MessageScreen : public Screen {
 
 	std::unique_ptr<EmojiPicker> emojiPicker;
 
-	enum class MediaMode { CLOSED, MENU, GIFS, FILES, PLAYBACK, EXPRESSION_GUILDS };
+	enum class MediaMode {
+		CLOSED,
+		MENU,
+		GIFS,
+		FILES,
+		PLAYBACK,
+		EXPRESSION_GUILDS,
+		TOOLS,
+		PINS,
+		SEARCH,
+		MEMBERS,
+		FORWARD,
+		MENTIONS,
+		CHANNELS,
+		POLL_CREATOR,
+		PROFILE
+	};
 	struct MediaItem {
 		std::string label;
 		std::string value;
@@ -199,6 +215,7 @@ class MessageScreen : public Screen {
 		bool done = false;
 		bool success = false;
 		std::vector<MediaItem> items;
+		std::vector<Discord::Message> messages;
 	};
 	struct UploadResult {
 		std::mutex mutex;
@@ -210,6 +227,7 @@ class MessageScreen : public Screen {
 
 	MediaMode mediaMode = MediaMode::CLOSED;
 	std::vector<MediaItem> mediaItems;
+	std::vector<Discord::Message> mediaMessages;
 	std::shared_ptr<MediaResults> mediaResults;
 	std::shared_ptr<UploadResult> uploadResult;
 	int mediaIndex = 0;
@@ -217,9 +235,34 @@ class MessageScreen : public Screen {
 	int mediaTapIndex = -1;
 	std::string mediaStatus;
 	std::string mediaDirectory = "sdmc:/";
+	std::string forwardSourceChannelId;
+	std::string forwardSourceMessageId;
+
+	// Poll Creator state
+	std::string pollDraftQuestion;
+	std::vector<std::string> pollDraftAnswers;
+	int pollDraftDurationIdx = 3; // 0:1h, 1:4h, 2:8h, 3:24h, 4:72h, 5:168h
+	bool pollDraftMulti = false;
+
+	// User Profile Viewer state
+	Discord::User profileTargetUser;
+	std::string profileTargetGuildId;
+	bool profileActionPending = false;
+	std::string pendingJumpMessageId;
 
 	bool canOpenComposer() const;
 	void openComposer();
+	void openChannelTools();
+	void openPinnedMessages();
+	void openMessageSearch(std::unique_lock<std::recursive_mutex> &lock);
+	void openMemberList();
+	void openForwardPicker(const std::string &srcChannelId, const std::string &srcMessageId);
+	void openMentionPicker();
+	void openChannelLinkPicker();
+	void openPollCreator();
+	void rebuildPollCreatorItems();
+	void openUserProfile(const Discord::User &user);
+	void jumpToMessage(const std::string &targetChannelId, const std::string &targetMessageId);
 	void openEmojiPicker(bool composing, bool serverTab = false);
 	void chooseExpressionGuild();
 	void loadGuildExpressions();

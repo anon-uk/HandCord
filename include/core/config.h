@@ -6,7 +6,7 @@
 #define DISCORD_REMOTE_AUTH_URL "wss://remote-auth-gateway.discord.gg/?v=2"
 #define DISCORD_QR_BASE_URL "https://discord.com/ra/"
 
-#define APP_NAME "TriCord"
+#define APP_NAME "HandCord"
 
 #define STRINGIFY(x) #x
 #define TOSTRING(x) STRINGIFY(x)
@@ -14,7 +14,7 @@
 #define APP_VERSION                                                                                                    \
 	TOSTRING(APP_VERSION_MAJOR)                                                                                        \
 	"." TOSTRING(APP_VERSION_MINOR) "." TOSTRING(APP_VERSION_MICRO)
-#define APP_USER_AGENT "TriCord/" APP_VERSION " (Nintendo 3DS)"
+#define APP_USER_AGENT "HandCord/" APP_VERSION " (Nintendo 3DS)"
 
 #define HTTP_TIMEOUT_SECONDS 30
 
@@ -23,7 +23,8 @@
 #define BOTTOM_SCREEN_WIDTH 320
 #define BOTTOM_SCREEN_HEIGHT 240
 
-#define CONFIG_DIR_PATH "sdmc:/3ds/TriCord"
+#define CONFIG_DIR_PATH "sdmc:/3ds/HandCord"
+#define LEGACY_CONFIG_DIR_PATH "sdmc:/3ds/TriCord"
 
 #include "core/i18n.h"
 #include <3ds.h>

@@ -3,6 +3,7 @@
 *.cia
 *.smdh
 *.lst
+*.map
 build/
 
 .cache

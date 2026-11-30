@@ -29,7 +29,7 @@ include $(DEVKITARM)/3ds_rules
 #     - icon.png
 #     - <libctru folder>/default_icon.png
 #---------------------------------------------------------------------------------
-TARGET		:=	TriCord
+TARGET		:=	HandCord
 BUILD		:=	build
 SOURCES		:=	source source/core source/network source/discord source/ui source/ui/forum source/utils library/qrcodegen \
 			library/mlspp/src library/mlspp/hpke_src \
@@ -50,12 +50,12 @@ INCLUDES	:=	include include/core include/ui library library/stb_image library/qr
 GRAPHICS	:=	gfx
 GFXBUILD	:=	$(BUILD)
 ROMFS		:=	romfs
-APP_TITLE	:=	TriCord
-APP_DESCRIPTION	:=	Discord client for Nintendo 3DS
-APP_AUTHOR	:=	2b-zipper
+APP_TITLE	:=	HandCord
+APP_DESCRIPTION	:=	Full-featured Discord client for Nintendo 3DS
+APP_AUTHOR	:=	anon-uk
 
-APP_PRODUCT_CODE := CTR-N-TRCD
-APP_UNIQUE_ID := 0xTRCD
+APP_PRODUCT_CODE := CTR-N-HCRD
+APP_UNIQUE_ID := 0x48C0D
 RESOURCES := resources
 APP_INFO := $(RESOURCES)/AppInfo
 BANNER_AUDIO := $(RESOURCES)/audio
@@ -186,11 +186,14 @@ ifeq ($(strip $(NO_SMDH)),)
 	export _3DSXFLAGS += --smdh=$(CURDIR)/$(TARGET).smdh
 endif
 
-.PHONY: all clean cia bootstrap
+.PHONY: all clean cia 3dsx bootstrap
 
 #---------------------------------------------------------------------------------
 all: bootstrap $(BUILD) $(GFXBUILD) $(DEPSDIR) $(ROMFS_T3XFILES) $(T3XHFILES)
 	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
+
+3dsx : bootstrap $(BUILD) $(GFXBUILD) $(DEPSDIR) $(ROMFS_T3XFILES) $(T3XHFILES)
+	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile $(OUTPUT).3dsx
 
 cia : bootstrap $(BUILD) $(GFXBUILD) $(DEPSDIR) $(ROMFS_T3XFILES) $(T3XHFILES)
 	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile $@

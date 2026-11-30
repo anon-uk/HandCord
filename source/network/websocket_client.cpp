@@ -192,7 +192,7 @@ bool WebSocketClient::openSocket(Tls &session, uint64_t deadline) {
 }
 
 bool WebSocketClient::startTls(Tls &session, uint64_t deadline) {
-	static const unsigned char SEED[] = "tricord";
+	static const unsigned char SEED[] = "handcord";
 	int result = mbedtls_ctr_drbg_seed(&session.drbg, mbedtls_entropy_func, &session.entropy, SEED, sizeof(SEED) - 1);
 	if (result == 0) {
 		result = mbedtls_ssl_config_defaults(&session.config, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM,

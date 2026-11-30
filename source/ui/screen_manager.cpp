@@ -10,7 +10,9 @@
 #include "ui/disclaimer_screen.h"
 #include "ui/emoji_manager.h"
 #include "ui/forum_screen.h"
+#include "ui/friends_screen.h"
 #include "ui/image_manager.h"
+#include "ui/inbox_screen.h"
 #include "ui/login_screen.h"
 #include "ui/message_screen.h"
 #include "ui/server_list_screen.h"
@@ -347,6 +349,12 @@ void ScreenManager::setScreen(ScreenType type) {
 		break;
 	case ScreenType::THEME_MANAGER:
 		currentScreen = std::make_unique<ThemeManagerScreen>();
+		break;
+	case ScreenType::FRIENDS:
+		currentScreen = std::make_unique<FriendsScreen>();
+		break;
+	case ScreenType::INBOX:
+		currentScreen = std::make_unique<InboxScreen>();
 		break;
 	}
 

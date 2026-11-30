@@ -1,14 +1,14 @@
-# TriCord Theme Format Specification (Supported in v0.4.0+)
+# HandCord Theme Format Specification (Supported in v0.4.0+)
 
 ## Structure
 
 Themes are JSON files stored in the following directory on your SD card:
-`/3ds/TriCord/themes/`
+`/3ds/HandCord/themes/`
 
 ### How to Install
 1. Create or download a theme `.json` file.
-2. Place it in the `/3ds/TriCord/themes/` folder.
-3. Open TriCord and go to **Settings > Theme Manager**.
+2. Place it in the `/3ds/HandCord/themes/` folder.
+3. Open HandCord and go to **Settings > Theme Manager**.
 4. Select your theme and press **A** to apply.
 
 ## JSON Structure

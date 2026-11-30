@@ -104,7 +104,7 @@ bool hasMultipleFrames(const std::string &data) {
 }
 
 bool hasGifPath(const std::string &url) {
-	const size_t end = std::min(url.find('?'), url.size());
+	const size_t end = std::min({url.find('?'), url.find('#'), url.size()});
 	return end >= 4 && strncasecmp(url.c_str() + end - 4, ".gif", 4) == 0;
 }
 

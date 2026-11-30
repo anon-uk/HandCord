@@ -33,7 +33,7 @@ Config::Config()
 Theme Config::getDarkPreset() {
 	Theme t;
 	t.name = "Dark Mode";
-	t.author = "TriCord Team";
+	t.author = "HandCord";
 	t.bg = 0xFF383331;
 	t.bg_dark = 0xFF312D2B;
 	t.bg_light = 0xFF494240;
@@ -62,7 +62,7 @@ Theme Config::getDarkPreset() {
 Theme Config::getLightPreset() {
 	Theme t;
 	t.name = "Light Mode";
-	t.author = "TriCord Team";
+	t.author = "HandCord";
 	t.bg = 0xFFFFFFFF;
 	t.bg_dark = 0xFFF5F3F2;
 	t.bg_light = 0xFFE5E2E0;
@@ -112,10 +112,58 @@ static void encrypt_decrypt_data(std::vector<u8> &data) {
 	PS_EncryptDecryptAes(padded_size, data.data(), data.data(), PS_ALGORITHM_CTR_ENC, PS_KEYSLOT_0D, iv);
 }
 
+static bool fileExists(const std::string &path) {
+	struct stat st = {0};
+	return stat(path.c_str(), &st) == 0;
+}
+
+static void copyFileIfMissing(const std::string &src, const std::string &dst) {
+	if (fileExists(dst) || !fileExists(src)) {
+		return;
+	}
+	std::vector<unsigned char> data = Utils::File::readFileBinary(src);
+	if (!data.empty()) {
+		if (Utils::File::writeFile(dst, data)) {
+			Logger::log("[Config] Migrated %s -> %s", src.c_str(), dst.c_str());
+		}
+	}
+}
+
+static void migrateLegacyConfigDir() {
+	if (!fileExists(LEGACY_CONFIG_DIR_PATH)) {
+		return;
+	}
+	const std::string legacyDir = LEGACY_CONFIG_DIR_PATH;
+	const std::string newDir = CONFIG_DIR_PATH;
+	copyFileIfMissing(legacyDir + "/accounts", newDir + "/accounts");
+	copyFileIfMissing(legacyDir + "/settings.json", newDir + "/settings.json");
+	copyFileIfMissing(legacyDir + "/token.txt", newDir + "/token.txt");
+
+	const std::string legacyThemes = legacyDir + "/themes";
+	const std::string newThemes = newDir + "/themes";
+	DIR *dir = opendir(legacyThemes.c_str());
+	if (dir) {
+		struct dirent *ent;
+		while ((ent = readdir(dir)) != nullptr) {
+			std::string name = ent->d_name;
+			if (name == "." || name == "..") {
+				continue;
+			}
+			if (name.size() > 5 && name.substr(name.size() - 5) == ".json") {
+				copyFileIfMissing(legacyThemes + "/" + name, newThemes + "/" + name);
+			}
+		}
+		closedir(dir);
+	}
+}
+
 void Config::load() {
 	std::lock_guard<std::recursive_mutex> lock(mutex);
 	accounts.clear();
 	struct stat st = {0};
+	if (stat("sdmc:/3ds", &st) == -1) {
+		mkdir("sdmc:/3ds", 0700);
+	}
 	if (stat(CONFIG_DIR_PATH, &st) == -1) {
 		mkdir(CONFIG_DIR_PATH, 0700);
 	}
@@ -124,6 +172,8 @@ void Config::load() {
 	if (stat(themesPath.c_str(), &st) == -1) {
 		mkdir(themesPath.c_str(), 0700);
 	}
+
+	migrateLegacyConfigDir();
 
 	std::string accountsPath = std::string(CONFIG_DIR_PATH) + "/accounts";
 	std::vector<unsigned char> buffer = Utils::File::readFileBinary(accountsPath);

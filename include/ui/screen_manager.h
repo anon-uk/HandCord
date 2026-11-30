@@ -24,7 +24,9 @@ enum class ScreenType {
 	SETTINGS,
 	ABOUT,
 	DISCLAIMER,
-	THEME_MANAGER
+	THEME_MANAGER,
+	FRIENDS,
+	INBOX
 };
 
 class Screen {
@@ -142,6 +144,20 @@ class ScreenManager {
 	}
 	bool isFolderExpanded(const std::string &id) { return expandedFolders.find(id) != expandedFolders.end(); }
 
+	void setJumpMessageId(const std::string &id) { jumpMessageId = id; }
+	std::string consumeJumpMessageId() {
+		std::string id = std::move(jumpMessageId);
+		jumpMessageId.clear();
+		return id;
+	}
+
+	void setPendingChatTool(const std::string &tool) { pendingChatTool = tool; }
+	std::string consumePendingChatTool() {
+		std::string t = std::move(pendingChatTool);
+		pendingChatTool.clear();
+		return t;
+	}
+
   private:
 	ScreenManager() : currentType(ScreenType::LOGIN), debugOverlayEnabled(false), appExitRequested(false) {}
 	~ScreenManager() = default;
@@ -155,6 +171,8 @@ class ScreenManager {
 	std::optional<ScreenType> pendingScreen;
 	std::vector<ScreenType> screenHistory;
 	std::string selectedGuildId;
+	std::string jumpMessageId;
+	std::string pendingChatTool;
 	bool debugOverlayEnabled;
 	float debugScrollOffset = 0.0f;
 

@@ -33,27 +33,51 @@ bool isDiscordMedia(const std::string &url) {
 	       url.find("media.discordapp.net") != std::string::npos || url.find("images-ext-") != std::string::npos;
 }
 
-constexpr const char *GIF_VIDEO_SUFFIX = "#tricord-gifv";
+constexpr const char *GIF_VIDEO_SUFFIX = "#handcord-gifv";
 
 bool isGifVideo(const std::string &url) {
-	constexpr size_t suffix = sizeof("#tricord-gifv") - 1;
+	constexpr size_t suffix = sizeof("#handcord-gifv") - 1;
 	return url.size() > suffix && url.compare(url.size() - suffix, suffix, GIF_VIDEO_SUFFIX) == 0;
 }
 
 bool isKlipyPage(const std::string &url) { return url.rfind("https://klipy.com/gifs/", 0) == 0; }
+bool isTenorPage(const std::string &url) { return url.rfind("https://tenor.com/view/", 0) == 0; }
+bool isGiphyPage(const std::string &url) { return url.rfind("https://giphy.com/gifs/", 0) == 0; }
 
-std::string klipyGif(const std::string &html) {
-	const std::string tag = "<meta property=\"og:image\" content=\"";
-	for (size_t at = html.find(tag); at != std::string::npos; at = html.find(tag, at + tag.size())) {
-		const size_t start = at + tag.size();
-		const size_t end = html.find('"', start);
-		if (end == std::string::npos || end - start > 1024) {
-			continue;
-		}
-		auto url = html.substr(start, end - start);
-		if ((url.rfind("https://static.klipy.com/", 0) == 0 ||
-		     url.rfind("https://static2.klipy.com/", 0) == 0) && Utils::Gif::hasGifPath(url)) {
-			return url;
+std::string giphyPageToGif(const std::string &url) {
+	const size_t start = strlen("https://giphy.com/gifs/");
+	size_t end = std::min({url.find('?', start), url.find('#', start), url.size()});
+	while (end > start && url[end - 1] == '/') {
+		end--;
+	}
+	if (end <= start) {
+		return "";
+	}
+	const std::string slug = url.substr(start, end - start);
+	const size_t dash = slug.rfind('-');
+	const std::string id = (dash != std::string::npos && dash + 1 < slug.size()) ? slug.substr(dash + 1) : slug;
+	if (id.empty() || id.find('/') != std::string::npos) {
+		return "";
+	}
+	return "https://media.giphy.com/media/" + id + "/200.gif";
+}
+
+std::string extractMetaGif(const std::string &html) {
+	static const char *TAGS[] = {"<meta property=\"og:image\" content=\"",
+	                             "<meta name=\"twitter:image\" content=\"",
+	                             "<meta itemprop=\"contentUrl\" content=\""};
+	for (const char *tagStr : TAGS) {
+		const std::string tag(tagStr);
+		for (size_t at = html.find(tag); at != std::string::npos; at = html.find(tag, at + tag.size())) {
+			const size_t start = at + tag.size();
+			const size_t end = html.find('"', start);
+			if (end == std::string::npos || end - start > 1024) {
+				continue;
+			}
+			auto url = html.substr(start, end - start);
+			if (url.rfind("https://", 0) == 0 && Utils::Gif::hasGifPath(url)) {
+				return url;
+			}
 		}
 	}
 	return "";
@@ -77,7 +101,10 @@ struct ImageManager::Animation {
 	int next() {
 		if (!clip.empty()) {
 			clipIndex = (clipIndex + 1) % clip.size();
-			return 125;
+			if (clipIndex < clipDelays.size() && clipDelays[clipIndex] > 0) {
+				return clipDelays[clipIndex];
+			}
+			return 100;
 		}
 		if (lottie) {
 			return lottie->next(minFrameMs());
@@ -101,6 +128,7 @@ struct ImageManager::Animation {
 	}
 
 	std::vector<std::unique_ptr<u32, decltype(&free)>> clip;
+	std::vector<int> clipDelays;
 	size_t clipBytes = 0;
 	size_t clipIndex = 0;
 
@@ -376,8 +404,9 @@ void ImageManager::prefetch(const std::string &url, int origW, int origH, Networ
 		}
 
 		fetchingUrls.insert(url);
-		animated =
-		    !stillFallback.count(url) && (Utils::Gif::hasGifPath(url) || url.find("format=gif") != std::string::npos);
+		animated = !stillFallback.count(url) &&
+		           (Utils::Gif::hasGifPath(url) || url.find("format=gif") != std::string::npos ||
+		            url.find("animated=true") != std::string::npos);
 	}
 
 	const bool lottie = Utils::Lottie::hasLottiePath(url);
@@ -407,6 +436,13 @@ void ImageManager::prefetch(const std::string &url, int origW, int origH, Networ
 			} else {
 				targetW = origW;
 				targetH = origH;
+			}
+		}
+
+		if (animated) {
+			size_t webpPos = optimizedUrl.find("format=webp");
+			if (webpPos != std::string::npos) {
+				optimizedUrl.replace(webpPos, 11, "format=gif");
 			}
 		}
 
@@ -491,14 +527,25 @@ void ImageManager::prefetch(const std::string &url, int origW, int origH, Networ
 	auto &network = Network::NetworkManager::getInstance();
 	if (isGifVideo(url)) {
 		const auto source = url.substr(0, url.size() - strlen(GIF_VIDEO_SUFFIX));
-		Network::HttpRequest request{source, "GET", "", {}, 25, {}, 2 * 1024 * 1024};
+		const size_t videoLimit = Utils::System::isNew3DS() ? 3 * 1024 * 1024 : 2 * 1024 * 1024;
+		Network::HttpRequest request{source, "GET", "", {}, 25, {}, videoLimit};
 		if (!network.enqueue(std::move(request), priority, onImage)) {
 			Network::HttpResponse failed;
 			onImage(failed);
 		}
 		return;
 	}
-	if (!isKlipyPage(url)) {
+	if (isGiphyPage(url)) {
+		std::string gif = giphyPageToGif(url);
+		if (!gif.empty()) {
+			const auto limit = (ImageManager::getCacheBudget() * 3) / 4;
+			Network::HttpRequest image{std::move(gif), "GET", "", {}, 20, {}, limit};
+			if (network.enqueue(std::move(image), priority, onImage)) {
+				return;
+			}
+		}
+	}
+	if (!isKlipyPage(url) && !isTenorPage(url)) {
 		if (animated && optimizedUrl != url) {
 			network.enqueue(optimizedUrl, "GET", "", priority,
 			                [url, priority, onImage](Network::HttpResponse &response) {
@@ -520,9 +567,9 @@ void ImageManager::prefetch(const std::string &url, int origW, int origH, Networ
 		                     if (currentSessionId != sessionId) {
 			                     return;
 		                     }
-		                     std::string gif = resp.success ? klipyGif(resp.body) : "";
+		                     std::string gif = resp.success ? extractMetaGif(resp.body) : "";
 		                     if (!gif.empty()) {
-			                     const auto limit = ImageManager::getCacheBudget() / 2;
+			                     const auto limit = (ImageManager::getCacheBudget() * 3) / 4;
 			                     Network::HttpRequest image{std::move(gif), "GET", "", {}, 20, {}, limit};
 			                     if (Network::NetworkManager::getInstance().enqueue(std::move(image), priority, onImage)) {
 				                     return;
@@ -554,7 +601,7 @@ bool ImageManager::retryAsStill(const std::string &url, Network::RequestPriority
 }
 
 std::shared_ptr<ImageManager::Animation> ImageManager::decodeGif(std::string body, Utils::Image::TiledData &tiled) {
-	const bool tooLarge = body.size() > getCacheBudget() / 2;
+	const bool tooLarge = body.size() > (getCacheBudget() * 3) / 4;
 	auto animation = std::make_shared<Animation>(
 	    std::make_unique<Utils::Gif::Decoder>(std::move(body), Utils::Image::maxAnimatedDim()));
 	if (!animation->gif->valid()) {
@@ -636,13 +683,18 @@ void ImageManager::runOnDecoder(std::function<void()> job) {
 std::shared_ptr<ImageManager::Animation> ImageManager::decodeGifVideo(const std::string &body,
                                                                      Utils::Image::TiledData &tiled) {
 	auto animation = std::make_shared<Animation>();
+	const bool new3ds = Utils::System::isNew3DS();
+	const int maxDim = new3ds ? 144 : 104;
+	const size_t maxFrames = new3ds ? 48 : 32;
+	const int64_t stepMs = new3ds ? 80 : 110;
 	int64_t nextFrame = 0;
+	int64_t lastPts = -1;
 	Utils::Image::TiledData layout;
-	Utils::Media::decode(body, 1344 * 768, 96, [&](const uint8_t *pixels, int width, int height, int stride, int64_t pts) {
+	Utils::Media::decode(body, 1920 * 1080, maxDim, [&](const uint8_t *pixels, int width, int height, int stride, int64_t pts) {
 		if (pts < nextFrame) {
 			return true;
 		}
-		if (animation->clip.size() >= 32) {
+		if (animation->clip.size() >= maxFrames) {
 			return false;
 		}
 		auto frame = Utils::Image::tileRgba(pixels, width, height, stride);
@@ -655,13 +707,20 @@ std::shared_ptr<ImageManager::Animation> ImageManager::decodeGifVideo(const std:
 			free(frame.pixels);
 			return false;
 		}
+		if (lastPts >= 0) {
+			int delta = (int)std::clamp<int64_t>(pts - lastPts, 45, 500);
+			animation->clipDelays.push_back(delta);
+		}
+		lastPts = pts;
 		animation->clip.emplace_back(frame.pixels, &free);
-		nextFrame = pts + 110;
+		nextFrame = pts + stepMs;
 		return true;
 	}, {});
 	if (animation->clip.size() < 2) {
 		return nullptr;
 	}
+	int tailDelay = animation->clipDelays.empty() ? (int)stepMs : animation->clipDelays.back();
+	animation->clipDelays.push_back(tailDelay);
 	tiled = layout;
 	tiled.pixels = static_cast<u32 *>(malloc(layout.vramSize));
 	if (!tiled.pixels) {
@@ -669,7 +728,7 @@ std::shared_ptr<ImageManager::Animation> ImageManager::decodeGifVideo(const std:
 	}
 	memcpy(tiled.pixels, animation->clip.front().get(), layout.vramSize);
 	animation->clipBytes = layout.vramSize;
-	animation->dueAt = osGetTime() + 125;
+	animation->dueAt = osGetTime() + animation->clipDelays.front();
 	return animation;
 }
 

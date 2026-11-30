@@ -220,10 +220,47 @@ class DiscordClient {
 	void sendModalSubmit(const Modal &modal, const std::string &nonce, SuccessCallback cb);
 	void fetchGuildDetails(const std::string &guildId, std::function<void(bool)> cb = nullptr);
 	void fetchUserProfile(const std::string &userId);
+	void fetchFullUserProfile(const std::string &userId, const std::string &guildId,
+	                          std::function<void(const UserProfile &, bool)> cb = nullptr);
 	UserProfile getUserProfile(const std::string &userId);
 	void exchangeTicketForToken(const std::string &ticket, TokenCallback cb);
 	// Replies arrive as Guild Members Chunk, not to the caller.
 	void requestMembers(const std::string &guildId, const std::vector<std::string> &userIds);
+	void requestGuildMemberList(const std::string &guildId, const std::string &query = "", int limit = 100);
+	std::vector<Member> getGuildMembers(const std::string &guildId);
+
+	// Friends & Relationships
+	std::vector<Relationship> getRelationships();
+	int getPendingIncomingFriendCount();
+	int getRelationshipType(const std::string &userId);
+	void fetchRelationships(std::function<void(std::vector<Relationship>, bool)> cb = nullptr);
+	void sendFriendRequest(const std::string &username, SuccessCallback cb);
+	void acceptFriendRequest(const std::string &userId, SuccessCallback cb);
+	void removeRelationship(const std::string &userId, SuccessCallback cb);
+	void blockUser(const std::string &userId, SuccessCallback cb);
+	void openOrCreateDM(const std::string &userId, std::function<void(const Channel &, bool)> cb);
+	void closeDM(const std::string &channelId, SuccessCallback cb);
+
+	// Pins, Search, Forward, Poll Creation, Mentions Inbox
+	void fetchPinnedMessages(const std::string &channelId, MessagesCallback cb);
+	void pinMessage(const std::string &channelId, const std::string &messageId, SuccessCallback cb);
+	void unpinMessage(const std::string &channelId, const std::string &messageId, SuccessCallback cb);
+	void searchMessages(const std::string &guildId, const std::string &channelId, const std::string &query,
+	                    MessagesCallback cb);
+	void forwardMessage(const std::string &targetChannelId, const std::string &sourceChannelId,
+	                    const std::string &sourceMessageId, SuccessCallback cb);
+	void createPoll(const std::string &channelId, const std::string &question, const std::vector<std::string> &answers,
+	                int durationHours, bool allowMultiselect, SendMessageCallback cb);
+	void fetchRecentMentions(MessagesCallback cb);
+
+	// Threads & Invites & Guild actions
+	void createThread(const std::string &channelId, const std::string &name, const std::string &messageId,
+	                  const std::string &initialContent, std::function<void(const Channel &, bool)> cb);
+	void joinThread(const std::string &threadId, SuccessCallback cb);
+	void leaveThread(const std::string &threadId, SuccessCallback cb);
+	void acceptInvite(const std::string &inviteCodeOrUrl, std::function<void(const InviteInfo &, bool)> cb);
+	void createInvite(const std::string &channelId, int maxAgeSeconds, std::function<void(const std::string &, bool)> cb);
+	void leaveGuild(const std::string &guildId, SuccessCallback cb);
 
 	void triggerTypingIndicator(const std::string &channelId);
 	std::vector<TypingUser> getTypingUsers(const std::string &channelId);
@@ -259,6 +296,9 @@ class DiscordClient {
 	void markChannelReadLatest(const std::string &channelId, const std::string &seenMessageId = "");
 	void markGuildRead(const std::string &guildId);
 	void updatePresence(UserStatus status);
+	void updateCustomStatus(const std::string &customText, SuccessCallback cb = nullptr);
+	UserStatus getUserStatus(const std::string &userId);
+	std::string getUserCustomStatus(const std::string &userId);
 	void setGuildMuted(const std::string &guildId, bool muted, int timeWindowMinutes);
 	void setChannelMuted(const std::string &channelId, bool muted, int timeWindowMinutes);
 	// messageNotifications: 0=all, 1=mentions, 2=none (3=inherit, channel only)
@@ -346,6 +386,9 @@ class DiscordClient {
 	                                      const std::vector<std::string> &values, const std::string &nonce);
 	std::string buildModalSubmit(const Modal &modal, const std::string &nonce);
 	void handlePresenceUpdate(const rapidjson::Value &d);
+	void handleRelationshipAdd(const rapidjson::Value &d);
+	void handleRelationshipRemove(const rapidjson::Value &d);
+	void handleGuildDelete(const rapidjson::Value &d);
 	void handleUserSettingsUpdate(const rapidjson::Value &d);
 	void handleUserGuildSettingsUpdate(const rapidjson::Value &d);
 	void handleSessionsReplace(const rapidjson::Value &d);
@@ -354,6 +397,7 @@ class DiscordClient {
 	void parseOverwrites(const rapidjson::Value &ows, std::vector<Overwrite> &overwrites);
 
 	static User parseUserObject(const rapidjson::Value &uObj);
+	static Relationship parseRelationshipObject(const rapidjson::Value &rObj);
 	static Member parseMemberObject(const rapidjson::Value &mObj, const std::string &userId);
 	static Embed parseEmbedObject(const rapidjson::Value &eObj);
 	static Attachment parseAttachmentObject(const rapidjson::Value &aObj);
@@ -402,6 +446,9 @@ class DiscordClient {
 	std::vector<Guild> guilds;
 	std::vector<Channel> privateChannels;
 	std::vector<GuildFolder> folders;
+	std::vector<Relationship> relationships;
+	std::map<std::string, UserStatus> userStatuses;
+	std::map<std::string, std::string> userCustomStatuses;
 	std::map<std::string, std::string> channelToGuildCache;
 	std::map<std::string, ReadState> readStates;
 	std::map<std::string, GuildNotificationSettings> notificationSettings;

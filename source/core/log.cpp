@@ -10,15 +10,18 @@
 #include <string>
 #include <vector>
 
-static const char *LOG_DIR = "sdmc:/3ds/TriCord";
-static const char *LOG_FILE = "sdmc:/3ds/TriCord/tricord.log";
+static const char *LOG_DIR = "sdmc:/3ds/HandCord";
+static const char *LOG_FILE = "sdmc:/3ds/HandCord/handcord.log";
 static std::deque<std::string> logBuffer;
 static const size_t MAX_LOG_LINES = 200;
 static std::mutex logMutex;
 static bool fileLoggingEnabled = false;
 
 namespace Logger {
-void init() { mkdir(LOG_DIR, 0700); }
+void init() {
+	mkdir("sdmc:/3ds", 0700);
+	mkdir(LOG_DIR, 0700);
+}
 
 void log(const char *fmt, ...) {
 	char buffer[1024];
@@ -64,7 +67,7 @@ void setFileLoggingEnabled(bool enabled) {
 	if (enabled) {
 		FILE *f = fopen(LOG_FILE, "w");
 		if (f) {
-			fprintf(f, "=== TriCord Log Started ===\n");
+			fprintf(f, "=== HandCord Log Started ===\n");
 			fclose(f);
 		}
 	}

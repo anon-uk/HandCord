@@ -7,7 +7,7 @@
 
 namespace UI {
 
-enum class MenuItemType { SERVER_LIST, SETTINGS, HOME, ACCOUNT_SWITCH, ABOUT };
+enum class MenuItemType { SERVER_LIST, FRIENDS, INBOX, JOIN_SERVER, SETTINGS, HOME, ACCOUNT_SWITCH, ABOUT };
 
 struct MenuItem {
 	std::string label;

@@ -11,6 +11,7 @@
 #include "utils/message_utils.h"
 #include "utils/media_links.h"
 #include "utils/redraw.h"
+#include "utils/string_utils.h"
 #include "utils/system_utils.h"
 #include "utils/sound_player.h"
 #include <3ds.h>
@@ -1182,6 +1183,14 @@ void DiscordClient::handleDispatch(const rapidjson::Document &doc) {
 		handleSessionsReplace(d);
 	} else if (t == "THREAD_CREATE" || t == "THREAD_UPDATE") {
 		handleChannelCreateUpdate(d);
+	} else if (t == "THREAD_DELETE") {
+		handleChannelDelete(d);
+	} else if (t == "RELATIONSHIP_ADD") {
+		handleRelationshipAdd(d);
+	} else if (t == "RELATIONSHIP_REMOVE") {
+		handleRelationshipRemove(d);
+	} else if (t == "GUILD_DELETE") {
+		handleGuildDelete(d);
 	} else if (t == "THREAD_LIST_SYNC") {
 		if (d.HasMember("threads") && d["threads"].IsArray()) {
 			std::string syncGuildId = Utils::Json::getString(d, "guild_id");
@@ -1325,6 +1334,9 @@ struct DiscordClient::ReadyData {
 	std::vector<Guild> guilds;
 	std::vector<Channel> privateChannels;
 	std::vector<GuildFolder> folders;
+	std::vector<Relationship> relationships;
+	std::map<std::string, UserStatus> presences;
+	std::map<std::string, std::string> customStatuses;
 	std::map<std::string, GuildNotificationSettings> notificationSettings;
 	std::map<std::string, ReadState> readStates;
 	std::string resumeGatewayUrl;
@@ -1382,6 +1394,37 @@ bool DiscordClient::parseReady(JsonPull &p, ReadyData &ready, rapidjson::Documen
 			}
 			return good;
 		}
+		if (key == "relationships") {
+			return forEachElement(p, item, [&](const rapidjson::Value &r) {
+				Relationship rel = parseRelationshipObject(r);
+				if (!rel.id.empty()) {
+					ready.relationships.push_back(std::move(rel));
+				}
+			});
+		}
+		if (key == "presences") {
+			return forEachElement(p, item, [&](const rapidjson::Value &pr) {
+				if (!pr.IsObject() || !pr.HasMember("user") || !pr["user"].IsObject()) {
+					return;
+				}
+				std::string uid = Utils::Json::getString(pr["user"], "id");
+				if (uid.empty()) {
+					return;
+				}
+				ready.presences[uid] = stringToStatus(Utils::Json::getString(pr, "status"));
+				if (pr.HasMember("activities") && pr["activities"].IsArray()) {
+					for (const auto &act : pr["activities"].GetArray()) {
+						if (act.IsObject() && Utils::Json::getInt(act, "type") == 4) {
+							std::string st = Utils::Json::getString(act, "state");
+							if (!st.empty()) {
+								ready.customStatuses[uid] = st;
+							}
+							break;
+						}
+					}
+				}
+			});
+		}
 		if (key == "user_settings") {
 			setStatus(Core::I18n::getInstance().get("login.status.processing_settings"));
 			JsonPull::Token opened = openValue(p);
@@ -1389,11 +1432,20 @@ bool DiscordClient::parseReady(JsonPull &p, ReadyData &ready, rapidjson::Documen
 				return opened == JsonPull::Token::START_ARRAY ? p.skipRest() : opened != JsonPull::Token::NONE;
 			}
 			return forEachMember(p, [&](const std::string &settingKey) {
-				if (settingKey != "guild_folders") {
-					return p.skipValue();
+				if (settingKey == "guild_folders") {
+					return forEachElement(p, item,
+					                      [&](const rapidjson::Value &f) { ready.folders.push_back(parseGuildFolder(f)); });
 				}
-				return forEachElement(p, item,
-				                      [&](const rapidjson::Value &f) { ready.folders.push_back(parseGuildFolder(f)); });
+				if (settingKey == "custom_status") {
+					if (!p.captureValue(item)) {
+						return false;
+					}
+					if (item.IsObject()) {
+						ready.user.customStatus = Utils::Json::getString(item, "text");
+					}
+					return true;
+				}
+				return p.skipValue();
 			});
 		}
 		if (key == "user_guild_settings") {
@@ -1703,6 +1755,19 @@ void DiscordClient::applyReady(ReadyData &ready, rapidjson::Document &voiceState
 	guilds = std::move(ready.guilds);
 	privateChannels = std::move(ready.privateChannels);
 	folders = std::move(ready.folders);
+	relationships = std::move(ready.relationships);
+	userStatuses = std::move(ready.presences);
+	userCustomStatuses = std::move(ready.customStatuses);
+	for (auto &rel : relationships) {
+		auto st = userStatuses.find(rel.id);
+		if (st != userStatuses.end()) {
+			rel.user.status = st->second;
+		}
+		auto cs = userCustomStatuses.find(rel.id);
+		if (cs != userCustomStatuses.end()) {
+			rel.user.customStatus = cs->second;
+		}
+	}
 	readStates = std::move(ready.readStates);
 	notificationSettings = std::move(ready.notificationSettings);
 	guildLoadFailed.clear();
@@ -2282,12 +2347,98 @@ void DiscordClient::handlePresenceUpdate(const rapidjson::Value &d) {
 		return;
 	}
 	std::string userId = Utils::Json::getString(d["user"], "id");
+	if (userId.empty()) {
+		return;
+	}
+	std::string statusStr = Utils::Json::getString(d, "status");
+	UserStatus st = stringToStatus(statusStr);
+	userStatuses[userId] = st;
+
+	std::string customText;
+	bool hasActivities = d.HasMember("activities") && d["activities"].IsArray();
+	if (hasActivities) {
+		for (const auto &act : d["activities"].GetArray()) {
+			if (act.IsObject() && Utils::Json::getInt(act, "type") == 4) {
+				customText = Utils::Json::getString(act, "state");
+				break;
+			}
+		}
+		userCustomStatuses[userId] = customText;
+	}
 
 	if (userId == currentUser.id) {
-		std::string statusStr = Utils::Json::getString(d, "status");
-		currentUser.status = stringToStatus(statusStr);
+		currentUser.status = st;
+		if (hasActivities) {
+			currentUser.customStatus = customText;
+		}
 		Logger::log("[Gateway] Own presence updated via PRESENCE_UPDATE to %s", statusStr.c_str());
 	}
+
+	for (auto &rel : relationships) {
+		if (rel.id == userId) {
+			rel.user.status = st;
+			if (hasActivities) {
+				rel.user.customStatus = customText;
+			}
+			break;
+		}
+	}
+	for (auto &g : guilds) {
+		for (auto &m : g.members) {
+			if (m.user_id == userId) {
+				m.status = st;
+				if (hasActivities) {
+					m.customStatus = customText;
+				}
+				break;
+			}
+		}
+	}
+}
+
+void DiscordClient::handleRelationshipAdd(const rapidjson::Value &d) {
+	Relationship rel = parseRelationshipObject(d);
+	if (rel.id.empty()) {
+		return;
+	}
+	std::lock_guard<std::recursive_mutex> lock(clientMutex);
+	auto st = userStatuses.find(rel.id);
+	if (st != userStatuses.end()) {
+		rel.user.status = st->second;
+	}
+	auto cs = userCustomStatuses.find(rel.id);
+	if (cs != userCustomStatuses.end()) {
+		rel.user.customStatus = cs->second;
+	}
+	for (auto &existing : relationships) {
+		if (existing.id == rel.id) {
+			existing = std::move(rel);
+			return;
+		}
+	}
+	relationships.push_back(std::move(rel));
+}
+
+void DiscordClient::handleRelationshipRemove(const rapidjson::Value &d) {
+	std::string id = Utils::Json::getString(d, "id");
+	if (id.empty()) {
+		return;
+	}
+	std::lock_guard<std::recursive_mutex> lock(clientMutex);
+	relationships.erase(
+	    std::remove_if(relationships.begin(), relationships.end(), [&](const Relationship &r) { return r.id == id; }),
+	    relationships.end());
+}
+
+void DiscordClient::handleGuildDelete(const rapidjson::Value &d) {
+	std::string guildId = Utils::Json::getString(d, "id");
+	if (guildId.empty() || Utils::Json::getBool(d, "unavailable")) {
+		return;
+	}
+	std::lock_guard<std::recursive_mutex> lock(clientMutex);
+	guilds.erase(std::remove_if(guilds.begin(), guilds.end(), [&](const Guild &g) { return g.id == guildId; }),
+	             guilds.end());
+	guildDataDirty.store(true);
 }
 
 static std::string parseMuteEndTime(const rapidjson::Value &obj) {
@@ -2381,6 +2532,13 @@ void DiscordClient::handleUserSettingsUpdate(const rapidjson::Value &d) {
 		std::string statusStr = d["status"].GetString();
 		currentUser.status = stringToStatus(statusStr);
 		Logger::log("[Gateway] Own status updated via USER_SETTINGS_UPDATE to %s", statusStr.c_str());
+	}
+	if (d.HasMember("custom_status")) {
+		if (d["custom_status"].IsObject()) {
+			currentUser.customStatus = Utils::Json::getString(d["custom_status"], "text");
+		} else if (d["custom_status"].IsNull()) {
+			currentUser.customStatus.clear();
+		}
 	}
 }
 
@@ -2644,27 +2802,69 @@ std::string tenorGifUrl(const std::string &url) {
 	if (host == std::string::npos) {
 		return "";
 	}
-	const size_t idStart = host + strlen(".tenor.com/");
+	size_t idStart = host + strlen(".tenor.com/");
+	if (url.compare(idStart, 2, "m/") == 0) {
+		idStart += 2;
+	}
 	const size_t idEnd = url.find('/', idStart);
-	const size_t extension = url.rfind('.');
-	if (idEnd == std::string::npos || idEnd - idStart <= CODE_LENGTH || extension < idEnd) {
+	const size_t query = url.find_first_of("?#", idStart);
+	const size_t pathEnd = (query == std::string::npos) ? url.size() : query;
+	const size_t extension = url.rfind('.', pathEnd);
+	if (idEnd == std::string::npos || idEnd - idStart <= CODE_LENGTH || extension == std::string::npos ||
+	    extension < idEnd) {
 		return "";
 	}
 	return url.substr(0, idEnd - CODE_LENGTH) + "AAAAM" + url.substr(idEnd, extension - idEnd) + ".gif";
 }
 
+// Convert Giphy mp4/webp/still URLs to Giphy's lightweight 200px animated GIF rendition.
+std::string giphyGifUrl(const std::string &url) {
+	const size_t host = url.find("giphy.com/");
+	if (host == std::string::npos) {
+		return "";
+	}
+	const size_t mediaPos = url.find("/media/", host);
+	if (mediaPos != std::string::npos) {
+		const size_t pathEnd = std::min({url.find('?', mediaPos), url.find('#', mediaPos), url.size()});
+		const size_t lastSlash = url.rfind('/', pathEnd);
+		if (lastSlash != std::string::npos && lastSlash > mediaPos + 6) {
+			return url.substr(0, lastSlash + 1) + "200.gif";
+		}
+	}
+	const size_t gifsPos = url.find("/gifs/", host);
+	if (gifsPos != std::string::npos) {
+		const size_t start = gifsPos + 6;
+		size_t end = std::min({url.find('?', start), url.find('#', start), url.size()});
+		while (end > start && url[end - 1] == '/') {
+			end--;
+		}
+		if (end > start) {
+			std::string slug = url.substr(start, end - start);
+			size_t dash = slug.rfind('-');
+			std::string id = (dash != std::string::npos && dash + 1 < slug.size()) ? slug.substr(dash + 1) : slug;
+			if (!id.empty() && id.find('/') == std::string::npos) {
+				return "https://media.giphy.com/media/" + id + "/200.gif";
+			}
+		}
+	}
+	return "";
+}
+
 // A gifv embed only points at video. The proxy transcodes on request, but its
 // URLs are signed, so Tenor's own GIF rendition cannot go through it.
 std::string gifvUrl(const Embed &embed, const rapidjson::Value &video) {
-	std::string tenorUrl = tenorGifUrl(embed.thumbnail_url);
-	if (tenorUrl.empty()) {
-		tenorUrl = tenorGifUrl(Utils::Json::getString(video, "url"));
-	}
-	if (!tenorUrl.empty()) {
-		return tenorUrl;
-	}
 	const auto source = Utils::Json::getString(video, "url");
-	for (const auto &candidate : {source, embed.image_url, embed.thumbnail_url}) {
+	for (const auto &candidate : {embed.thumbnail_url, source, embed.image_url, embed.url}) {
+		std::string tenorUrl = tenorGifUrl(candidate);
+		if (!tenorUrl.empty()) {
+			return tenorUrl;
+		}
+		std::string giphyUrl = giphyGifUrl(candidate);
+		if (!giphyUrl.empty()) {
+			return giphyUrl;
+		}
+	}
+	for (const auto &candidate : {source, embed.image_url, embed.image_proxy_url, embed.thumbnail_url}) {
 		if (candidate.rfind("https://", 0) == 0 && Utils::Gif::hasGifPath(candidate)) {
 			return candidate;
 		}
@@ -2677,6 +2877,19 @@ std::string gifvUrl(const Embed &embed, const rapidjson::Value &video) {
 }
 
 } // namespace
+
+Relationship DiscordClient::parseRelationshipObject(const rapidjson::Value &rObj) {
+	Relationship rel;
+	rel.id = Utils::Json::getString(rObj, "id");
+	rel.type = Utils::Json::getInt(rObj, "type");
+	if (rObj.HasMember("user") && rObj["user"].IsObject()) {
+		rel.user = parseUserObject(rObj["user"]);
+		if (rel.id.empty()) {
+			rel.id = rel.user.id;
+		}
+	}
+	return rel;
+}
 
 Embed DiscordClient::parseEmbedObject(const rapidjson::Value &eObj) {
 	Embed embed;
@@ -2721,11 +2934,29 @@ Embed DiscordClient::parseEmbedObject(const rapidjson::Value &eObj) {
 			embed.gif_url = gifvUrl(embed, video);
 		}
 	}
-	if (embed.url.rfind("https://klipy.com/gifs/", 0) == 0) {
+	if (embed.url.rfind("https://klipy.com/gifs/", 0) == 0 ||
+	    (embed.gif_url.empty() && embed.url.rfind("https://tenor.com/view/", 0) == 0)) {
 		embed.gif_url = embed.url;
 	}
-	if (embed.gif_url.empty() && Utils::Gif::hasGifPath(embed.image_url)) {
-		embed.gif_url = embed.image_url;
+	if (embed.gif_url.empty()) {
+		std::string giphy = giphyGifUrl(embed.url);
+		if (!giphy.empty()) {
+			embed.gif_url = giphy;
+		}
+	}
+	if (embed.gif_url.empty()) {
+		for (const auto &candidate :
+		     {embed.image_url, embed.image_proxy_url, embed.thumbnail_url, embed.thumbnail_proxy_url}) {
+			if (!candidate.empty() && Utils::Gif::hasGifPath(candidate)) {
+				embed.gif_url = candidate;
+				break;
+			}
+		}
+	}
+	if (embed.video_url.empty() && embed.url.size() > 5 &&
+	    embed.url.compare(embed.url.size() - 5, 5, ".gifv") == 0) {
+		embed.video_url = embed.url.substr(0, embed.url.size() - 5) + ".mp4";
+		embed.type = "gifv";
 	}
 	if (eObj.HasMember("fields") && eObj["fields"].IsArray()) {
 		const rapidjson::Value &fields = eObj["fields"];
@@ -2954,6 +3185,7 @@ Message DiscordClient::parseSingleMessage(const rapidjson::Value &d) {
 	msg.edited_timestamp = Utils::Json::getString(d, "edited_timestamp");
 	msg.channelId = Utils::Json::getString(d, "channel_id");
 	msg.nonce = Utils::Json::getString(d, "nonce");
+	msg.pinned = Utils::Json::getBool(d, "pinned");
 
 	if (d.HasMember("author") && d["author"].IsObject()) {
 		msg.author = parseUserObject(d["author"]);
@@ -4509,6 +4741,14 @@ void DiscordClient::handleGuildMembersChunk(const rapidjson::Value &d) {
 			}
 
 			Member member = parseMemberObject(mObj, uid);
+			auto stIt = userStatuses.find(uid);
+			if (stIt != userStatuses.end()) {
+				member.status = stIt->second;
+			}
+			auto csIt = userCustomStatuses.find(uid);
+			if (csIt != userCustomStatuses.end()) {
+				member.customStatus = csIt->second;
+			}
 			bool found = false;
 			for (auto &m : g.members) {
 				if (m.user_id == uid) {
@@ -4522,6 +4762,36 @@ void DiscordClient::handleGuildMembersChunk(const rapidjson::Value &d) {
 			}
 
 			applyVoiceMemberName(uid, member);
+		}
+		if (d.HasMember("presences") && d["presences"].IsArray()) {
+			for (const auto &pr : d["presences"].GetArray()) {
+				if (!pr.IsObject() || !pr.HasMember("user") || !pr["user"].IsObject()) {
+					continue;
+				}
+				std::string uid = Utils::Json::getString(pr["user"], "id");
+				if (uid.empty()) {
+					continue;
+				}
+				UserStatus st = stringToStatus(Utils::Json::getString(pr, "status"));
+				userStatuses[uid] = st;
+				std::string customText;
+				if (pr.HasMember("activities") && pr["activities"].IsArray()) {
+					for (const auto &act : pr["activities"].GetArray()) {
+						if (act.IsObject() && Utils::Json::getInt(act, "type") == 4) {
+							customText = Utils::Json::getString(act, "state");
+							break;
+						}
+					}
+					userCustomStatuses[uid] = customText;
+				}
+				for (auto &m : g.members) {
+					if (m.user_id == uid) {
+						m.status = st;
+						m.customStatus = customText;
+						break;
+					}
+				}
+			}
 		}
 		break;
 	}
@@ -4903,6 +5173,12 @@ void DiscordClient::updateVoiceState(const std::string &guildId, const std::stri
 
 void DiscordClient::updatePresence(UserStatus status) {
 	std::string statusStr = statusToString(status);
+	std::string customText;
+	{
+		std::lock_guard<std::recursive_mutex> lock(clientMutex);
+		currentUser.status = status;
+		customText = currentUser.customStatus;
+	}
 
 	rapidjson::StringBuffer s;
 	rapidjson::Writer<rapidjson::StringBuffer> writer(s);
@@ -4919,6 +5195,16 @@ void DiscordClient::updatePresence(UserStatus status) {
 	}
 	writer.Key("activities");
 	writer.StartArray();
+	if (!customText.empty()) {
+		writer.StartObject();
+		writer.Key("name");
+		writer.String("Custom Status");
+		writer.Key("type");
+		writer.Int(4);
+		writer.Key("state");
+		writer.String(customText.c_str());
+		writer.EndObject();
+	}
 	writer.EndArray();
 	writer.Key("status");
 	writer.String(statusStr.c_str());
@@ -4942,11 +5228,70 @@ void DiscordClient::updatePresence(UserStatus status) {
 				    Logger::log("[API] Failed to update global status: %d %s", resp.statusCode, resp.error.c_str());
 			    }
 		    },
-		    {{"Authorization", token}});
+		    {{"Authorization", token}, {"Content-Type", "application/json"}});
+	}
+}
+
+void DiscordClient::updateCustomStatus(const std::string &customText, SuccessCallback cb) {
+	UserStatus currentStatus = UserStatus::ONLINE;
+	{
+		std::lock_guard<std::recursive_mutex> lock(clientMutex);
+		currentUser.customStatus = customText;
+		if (currentUser.status != UserStatus::UNKNOWN && currentUser.status != UserStatus::OFFLINE) {
+			currentStatus = currentUser.status;
+		}
 	}
 
+	updatePresence(currentStatus);
+
+	if (token.empty()) {
+		if (cb) {
+			cb(false);
+		}
+		return;
+	}
+
+	rapidjson::StringBuffer s;
+	rapidjson::Writer<rapidjson::StringBuffer> writer(s);
+	writer.StartObject();
+	writer.Key("custom_status");
+	if (customText.empty()) {
+		writer.Null();
+	} else {
+		writer.StartObject();
+		writer.Key("text");
+		writer.String(customText.c_str());
+		writer.EndObject();
+	}
+	writer.EndObject();
+
+	Network::NetworkManager::getInstance().enqueue(
+	    "https://discord.com/api/v10/users/@me/settings", "PATCH", s.GetString(), Network::RequestPriority::INTERACTIVE,
+	    [cb](const Network::HttpResponse &resp) {
+		    bool ok = resp.success && resp.statusCode >= 200 && resp.statusCode < 300;
+		    if (cb) {
+			    cb(ok);
+		    }
+	    },
+	    {{"Authorization", token}, {"Content-Type", "application/json"}});
+}
+
+UserStatus DiscordClient::getUserStatus(const std::string &userId) {
 	std::lock_guard<std::recursive_mutex> lock(clientMutex);
-	currentUser.status = status;
+	if (userId == currentUser.id) {
+		return currentUser.status;
+	}
+	auto it = userStatuses.find(userId);
+	return it != userStatuses.end() ? it->second : UserStatus::OFFLINE;
+}
+
+std::string DiscordClient::getUserCustomStatus(const std::string &userId) {
+	std::lock_guard<std::recursive_mutex> lock(clientMutex);
+	if (userId == currentUser.id) {
+		return currentUser.customStatus;
+	}
+	auto it = userCustomStatuses.find(userId);
+	return it != userCustomStatuses.end() ? it->second : "";
 }
 
 bool DiscordClient::isUserMentioned(const Message &msg) {
@@ -5255,6 +5600,876 @@ void DiscordClient::setChannelNotificationLevel(const std::string &channelId, in
 		    }
 	    },
 	    {{"Authorization", token}, {"Content-Type", "application/json"}});
+}
+
+static std::string percentEncodeQuery(const std::string &in) {
+	static const char HEX[] = "0123456789ABCDEF";
+	std::string out;
+	out.reserve(in.size() * 3);
+	for (unsigned char c : in) {
+		if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+		    c == '.' || c == '~') {
+			out.push_back((char)c);
+		} else {
+			out.push_back('%');
+			out.push_back(HEX[c >> 4]);
+			out.push_back(HEX[c & 0x0F]);
+		}
+	}
+	return out;
+}
+
+static std::string extractInviteCode(const std::string &raw) {
+	std::string s = Utils::String::trim(raw);
+	size_t q = s.find_first_of("?#");
+	if (q != std::string::npos) {
+		s = s.substr(0, q);
+	}
+	while (!s.empty() && s.back() == '/') {
+		s.pop_back();
+	}
+	size_t slash = s.rfind('/');
+	if (slash != std::string::npos) {
+		s = s.substr(slash + 1);
+	}
+	return s;
+}
+
+void DiscordClient::fetchFullUserProfile(const std::string &userId, const std::string &guildId,
+                                         std::function<void(const UserProfile &, bool)> cb) {
+	if (token.empty() || userId.empty()) {
+		if (cb) {
+			cb(UserProfile(), false);
+		}
+		return;
+	}
+	std::string url = "https://discord.com/api/v10/users/" + userId + "/profile?with_mutual_guilds=true";
+	if (!guildId.empty() && guildId != "DM") {
+		url += "&guild_id=" + guildId;
+	}
+	Network::NetworkManager::getInstance().enqueue(
+	    url, "GET", "", Network::RequestPriority::INTERACTIVE,
+	    [this, userId, cb](const Network::HttpResponse &resp) {
+		    UserProfile profile;
+		    profile.userId = userId;
+		    if (!resp.success || resp.statusCode != 200) {
+			    if (cb) {
+				    cb(profile, false);
+			    }
+			    return;
+		    }
+		    rapidjson::Document doc;
+		    doc.Parse(resp.body.c_str());
+		    if (doc.HasParseError() || !doc.IsObject()) {
+			    if (cb) {
+				    cb(profile, false);
+			    }
+			    return;
+		    }
+		    profile.loaded = true;
+		    if (doc.HasMember("user") && doc["user"].IsObject()) {
+			    const auto &u = doc["user"];
+			    profile.bio = Utils::Json::getString(u, "bio");
+			    profile.banner = Utils::Json::getString(u, "banner");
+			    profile.accentColor = Utils::Json::getInt(u, "accent_color", 0);
+		    }
+		    if (doc.HasMember("user_profile") && doc["user_profile"].IsObject()) {
+			    const auto &up = doc["user_profile"];
+			    profile.pronouns = Utils::Json::getString(up, "pronouns");
+			    if (profile.bio.empty()) {
+				    profile.bio = Utils::Json::getString(up, "bio");
+			    }
+			    if (profile.accentColor == 0) {
+				    profile.accentColor = Utils::Json::getInt(up, "accent_color", 0);
+			    }
+		    }
+		    if (doc.HasMember("guild_member") && doc["guild_member"].IsObject()) {
+			    const auto &gm = doc["guild_member"];
+			    profile.guildNickname = Utils::Json::getString(gm, "nick");
+			    profile.joinedAt = Utils::Json::getString(gm, "joined_at");
+			    if (gm.HasMember("roles") && gm["roles"].IsArray()) {
+				    for (const auto &r : gm["roles"].GetArray()) {
+					    if (r.IsString()) {
+						    profile.roleIds.push_back(r.GetString());
+					    }
+				    }
+			    }
+		    }
+		    if (doc.HasMember("mutual_guilds") && doc["mutual_guilds"].IsArray()) {
+			    profile.mutualGuildCount = (int)doc["mutual_guilds"].Size();
+		    }
+		    {
+			    std::lock_guard<std::recursive_mutex> lock(clientMutex);
+			    profileCache[userId] = profile;
+		    }
+		    if (cb) {
+			    cb(profile, true);
+		    }
+	    },
+	    {{"Authorization", token}});
+}
+
+void DiscordClient::requestGuildMemberList(const std::string &guildId, const std::string &query, int limit) {
+	if (guildId.empty() || guildId == "DM" || !isReady()) {
+		return;
+	}
+	rapidjson::StringBuffer s;
+	rapidjson::Writer<rapidjson::StringBuffer> writer(s);
+	writer.StartObject();
+	writer.Key("op");
+	writer.Int(8);
+	writer.Key("d");
+	writer.StartObject();
+	writer.Key("guild_id");
+	writer.String(guildId.c_str());
+	writer.Key("query");
+	writer.String(query.c_str());
+	writer.Key("limit");
+	writer.Int(std::clamp(limit, 1, 100));
+	writer.Key("presences");
+	writer.Bool(true);
+	writer.EndObject();
+	writer.EndObject();
+	queueSend(s.GetString());
+}
+
+std::vector<Member> DiscordClient::getGuildMembers(const std::string &guildId) {
+	std::lock_guard<std::recursive_mutex> lock(clientMutex);
+	for (const auto &g : guilds) {
+		if (g.id == guildId) {
+			std::vector<Member> list = g.members;
+			for (auto &m : list) {
+				auto st = userStatuses.find(m.user_id);
+				if (st != userStatuses.end()) {
+					m.status = st->second;
+				}
+				auto cs = userCustomStatuses.find(m.user_id);
+				if (cs != userCustomStatuses.end()) {
+					m.customStatus = cs->second;
+				}
+			}
+			return list;
+		}
+	}
+	return {};
+}
+
+std::vector<Relationship> DiscordClient::getRelationships() {
+	std::lock_guard<std::recursive_mutex> lock(clientMutex);
+	std::vector<Relationship> out = relationships;
+	for (auto &r : out) {
+		auto st = userStatuses.find(r.id);
+		if (st != userStatuses.end()) {
+			r.user.status = st->second;
+		}
+		auto cs = userCustomStatuses.find(r.id);
+		if (cs != userCustomStatuses.end()) {
+			r.user.customStatus = cs->second;
+		}
+	}
+	return out;
+}
+
+int DiscordClient::getPendingIncomingFriendCount() {
+	std::lock_guard<std::recursive_mutex> lock(clientMutex);
+	int count = 0;
+	for (const auto &r : relationships) {
+		if (r.type == 3) {
+			count++;
+		}
+	}
+	return count;
+}
+
+int DiscordClient::getRelationshipType(const std::string &userId) {
+	std::lock_guard<std::recursive_mutex> lock(clientMutex);
+	for (const auto &r : relationships) {
+		if (r.id == userId) {
+			return r.type;
+		}
+	}
+	return 0;
+}
+
+void DiscordClient::fetchRelationships(std::function<void(std::vector<Relationship>, bool)> cb) {
+	if (token.empty()) {
+		if (cb) {
+			cb({}, false);
+		}
+		return;
+	}
+	Network::NetworkManager::getInstance().enqueue(
+	    "https://discord.com/api/v10/users/@me/relationships", "GET", "", Network::RequestPriority::INTERACTIVE,
+	    [this, cb](const Network::HttpResponse &resp) {
+		    if (!resp.success || resp.statusCode != 200) {
+			    if (cb) {
+				    cb(getRelationships(), false);
+			    }
+			    return;
+		    }
+		    rapidjson::Document doc;
+		    doc.Parse(resp.body.c_str());
+		    if (doc.HasParseError() || !doc.IsArray()) {
+			    if (cb) {
+				    cb(getRelationships(), false);
+			    }
+			    return;
+		    }
+		    std::vector<Relationship> list;
+		    for (const auto &item : doc.GetArray()) {
+			    if (item.IsObject()) {
+				    Relationship rel = parseRelationshipObject(item);
+				    if (!rel.id.empty()) {
+					    list.push_back(std::move(rel));
+				    }
+			    }
+		    }
+		    {
+			    std::lock_guard<std::recursive_mutex> lock(clientMutex);
+			    for (auto &r : list) {
+				    auto st = userStatuses.find(r.id);
+				    if (st != userStatuses.end()) {
+					    r.user.status = st->second;
+				    }
+				    auto cs = userCustomStatuses.find(r.id);
+				    if (cs != userCustomStatuses.end()) {
+					    r.user.customStatus = cs->second;
+				    }
+			    }
+			    relationships = list;
+		    }
+		    if (cb) {
+			    cb(std::move(list), true);
+		    }
+	    },
+	    {{"Authorization", token}});
+}
+
+void DiscordClient::sendFriendRequest(const std::string &username, SuccessCallback cb) {
+	std::string trimmed = Utils::String::trim(username);
+	if (token.empty() || trimmed.empty()) {
+		if (cb) {
+			cb(false);
+		}
+		return;
+	}
+	rapidjson::StringBuffer s;
+	rapidjson::Writer<rapidjson::StringBuffer> writer(s);
+	writer.StartObject();
+	size_t hashPos = trimmed.find('#');
+	if (hashPos != std::string::npos && hashPos + 1 < trimmed.size()) {
+		writer.Key("username");
+		writer.String(trimmed.substr(0, hashPos).c_str());
+		writer.Key("discriminator");
+		writer.Int(atoi(trimmed.substr(hashPos + 1).c_str()));
+	} else {
+		writer.Key("username");
+		writer.String(trimmed.c_str());
+		writer.Key("discriminator");
+		writer.Null();
+	}
+	writer.EndObject();
+
+	Network::NetworkManager::getInstance().enqueue(
+	    "https://discord.com/api/v10/users/@me/relationships", "POST", s.GetString(),
+	    Network::RequestPriority::INTERACTIVE,
+	    [cb](const Network::HttpResponse &resp) {
+		    bool ok = resp.success && resp.statusCode >= 200 && resp.statusCode < 300;
+		    if (cb) {
+			    cb(ok);
+		    }
+	    },
+	    {{"Authorization", token}, {"Content-Type", "application/json"}});
+}
+
+void DiscordClient::acceptFriendRequest(const std::string &userId, SuccessCallback cb) {
+	if (token.empty() || userId.empty()) {
+		if (cb) {
+			cb(false);
+		}
+		return;
+	}
+	Network::NetworkManager::getInstance().enqueue(
+	    "https://discord.com/api/v10/users/@me/relationships/" + userId, "PUT", "{}",
+	    Network::RequestPriority::INTERACTIVE,
+	    [this, userId, cb](const Network::HttpResponse &resp) {
+		    bool ok = resp.success && resp.statusCode >= 200 && resp.statusCode < 300;
+		    if (ok) {
+			    std::lock_guard<std::recursive_mutex> lock(clientMutex);
+			    for (auto &r : relationships) {
+				    if (r.id == userId) {
+					    r.type = 1;
+					    break;
+				    }
+			    }
+		    }
+		    if (cb) {
+			    cb(ok);
+		    }
+	    },
+	    {{"Authorization", token}, {"Content-Type", "application/json"}});
+}
+
+void DiscordClient::removeRelationship(const std::string &userId, SuccessCallback cb) {
+	if (token.empty() || userId.empty()) {
+		if (cb) {
+			cb(false);
+		}
+		return;
+	}
+	Network::NetworkManager::getInstance().enqueue(
+	    "https://discord.com/api/v10/users/@me/relationships/" + userId, "DELETE", "",
+	    Network::RequestPriority::INTERACTIVE,
+	    [this, userId, cb](const Network::HttpResponse &resp) {
+		    bool ok = resp.success && resp.statusCode >= 200 && resp.statusCode < 300;
+		    if (ok) {
+			    std::lock_guard<std::recursive_mutex> lock(clientMutex);
+			    relationships.erase(std::remove_if(relationships.begin(), relationships.end(),
+			                                       [&](const Relationship &r) { return r.id == userId; }),
+			                        relationships.end());
+		    }
+		    if (cb) {
+			    cb(ok);
+		    }
+	    },
+	    {{"Authorization", token}});
+}
+
+void DiscordClient::blockUser(const std::string &userId, SuccessCallback cb) {
+	if (token.empty() || userId.empty()) {
+		if (cb) {
+			cb(false);
+		}
+		return;
+	}
+	Network::NetworkManager::getInstance().enqueue(
+	    "https://discord.com/api/v10/users/@me/relationships/" + userId, "PUT", "{\"type\":2}",
+	    Network::RequestPriority::INTERACTIVE,
+	    [this, userId, cb](const Network::HttpResponse &resp) {
+		    bool ok = resp.success && resp.statusCode >= 200 && resp.statusCode < 300;
+		    if (ok) {
+			    std::lock_guard<std::recursive_mutex> lock(clientMutex);
+			    for (auto &r : relationships) {
+				    if (r.id == userId) {
+					    r.type = 2;
+					    break;
+				    }
+			    }
+		    }
+		    if (cb) {
+			    cb(ok);
+		    }
+	    },
+	    {{"Authorization", token}, {"Content-Type", "application/json"}});
+}
+
+void DiscordClient::openOrCreateDM(const std::string &userId, std::function<void(const Channel &, bool)> cb) {
+	if (token.empty() || userId.empty()) {
+		if (cb) {
+			cb(Channel(), false);
+		}
+		return;
+	}
+	{
+		std::lock_guard<std::recursive_mutex> lock(clientMutex);
+		for (const auto &ch : privateChannels) {
+			if (ch.type == 1 && ch.recipients.size() == 1 && ch.recipients[0].id == userId) {
+				if (cb) {
+					cb(ch, true);
+				}
+				return;
+			}
+		}
+	}
+	rapidjson::StringBuffer s;
+	rapidjson::Writer<rapidjson::StringBuffer> writer(s);
+	writer.StartObject();
+	writer.Key("recipient_id");
+	writer.String(userId.c_str());
+	writer.EndObject();
+
+	Network::NetworkManager::getInstance().enqueue(
+	    "https://discord.com/api/v10/users/@me/channels", "POST", s.GetString(), Network::RequestPriority::INTERACTIVE,
+	    [this, cb](const Network::HttpResponse &resp) {
+		    Channel ch;
+		    if (!resp.success || resp.statusCode < 200 || resp.statusCode >= 300) {
+			    if (cb) {
+				    cb(ch, false);
+			    }
+			    return;
+		    }
+		    rapidjson::Document doc;
+		    doc.Parse(resp.body.c_str());
+		    if (doc.HasParseError() || !doc.IsObject()) {
+			    if (cb) {
+				    cb(ch, false);
+			    }
+			    return;
+		    }
+		    parseChannelObject(doc, ch);
+		    if (!ch.id.empty()) {
+			    std::lock_guard<std::recursive_mutex> lock(clientMutex);
+			    bool exists = false;
+			    for (auto &existing : privateChannels) {
+				    if (existing.id == ch.id) {
+					    existing = ch;
+					    exists = true;
+					    break;
+				    }
+			    }
+			    if (!exists) {
+				    privateChannels.insert(privateChannels.begin(), ch);
+			    }
+			    privateChannelsDirty.store(true);
+		    }
+		    if (cb) {
+			    cb(ch, !ch.id.empty());
+		    }
+	    },
+	    {{"Authorization", token}, {"Content-Type", "application/json"}});
+}
+
+void DiscordClient::closeDM(const std::string &channelId, SuccessCallback cb) {
+	if (token.empty() || channelId.empty()) {
+		if (cb) {
+			cb(false);
+		}
+		return;
+	}
+	Network::NetworkManager::getInstance().enqueue(
+	    "https://discord.com/api/v10/channels/" + channelId, "DELETE", "", Network::RequestPriority::INTERACTIVE,
+	    [this, channelId, cb](const Network::HttpResponse &resp) {
+		    bool ok = resp.success && resp.statusCode >= 200 && resp.statusCode < 300;
+		    if (ok) {
+			    std::lock_guard<std::recursive_mutex> lock(clientMutex);
+			    privateChannels.erase(std::remove_if(privateChannels.begin(), privateChannels.end(),
+			                                         [&](const Channel &c) { return c.id == channelId; }),
+			                          privateChannels.end());
+			    privateChannelsDirty.store(true);
+		    }
+		    if (cb) {
+			    cb(ok);
+		    }
+	    },
+	    {{"Authorization", token}});
+}
+
+void DiscordClient::fetchPinnedMessages(const std::string &channelId, MessagesCallback cb) {
+	if (token.empty() || channelId.empty()) {
+		if (cb) {
+			cb({});
+		}
+		return;
+	}
+	Network::NetworkManager::getInstance().enqueue(
+	    "https://discord.com/api/v10/channels/" + channelId + "/pins", "GET", "", Network::RequestPriority::INTERACTIVE,
+	    [this, cb](const Network::HttpResponse &resp) {
+		    if (!resp.success || resp.statusCode != 200) {
+			    if (cb) {
+				    cb({});
+			    }
+			    return;
+		    }
+		    if (cb) {
+			    cb(parseMessages(resp.body));
+		    }
+	    },
+	    {{"Authorization", token}});
+}
+
+void DiscordClient::pinMessage(const std::string &channelId, const std::string &messageId, SuccessCallback cb) {
+	if (token.empty() || channelId.empty() || messageId.empty()) {
+		if (cb) {
+			cb(false);
+		}
+		return;
+	}
+	Network::NetworkManager::getInstance().enqueue(
+	    "https://discord.com/api/v10/channels/" + channelId + "/pins/" + messageId, "PUT", "",
+	    Network::RequestPriority::INTERACTIVE,
+	    [cb](const Network::HttpResponse &resp) {
+		    if (cb) {
+			    cb(resp.success && resp.statusCode >= 200 && resp.statusCode < 300);
+		    }
+	    },
+	    {{"Authorization", token}});
+}
+
+void DiscordClient::unpinMessage(const std::string &channelId, const std::string &messageId, SuccessCallback cb) {
+	if (token.empty() || channelId.empty() || messageId.empty()) {
+		if (cb) {
+			cb(false);
+		}
+		return;
+	}
+	Network::NetworkManager::getInstance().enqueue(
+	    "https://discord.com/api/v10/channels/" + channelId + "/pins/" + messageId, "DELETE", "",
+	    Network::RequestPriority::INTERACTIVE,
+	    [cb](const Network::HttpResponse &resp) {
+		    if (cb) {
+			    cb(resp.success && resp.statusCode >= 200 && resp.statusCode < 300);
+		    }
+	    },
+	    {{"Authorization", token}});
+}
+
+void DiscordClient::searchMessages(const std::string &guildId, const std::string &channelId, const std::string &query,
+                                   MessagesCallback cb) {
+	std::string q = Utils::String::trim(query);
+	if (token.empty() || q.empty()) {
+		if (cb) {
+			cb({});
+		}
+		return;
+	}
+	std::string url;
+	if (!guildId.empty() && guildId != "DM") {
+		url = "https://discord.com/api/v10/guilds/" + guildId + "/messages/search?content=" + percentEncodeQuery(q);
+		if (!channelId.empty()) {
+			url += "&channel_id=" + channelId;
+		}
+	} else if (!channelId.empty()) {
+		url = "https://discord.com/api/v10/channels/" + channelId + "/messages/search?content=" + percentEncodeQuery(q);
+	} else {
+		if (cb) {
+			cb({});
+		}
+		return;
+	}
+
+	Network::NetworkManager::getInstance().enqueue(
+	    url, "GET", "", Network::RequestPriority::INTERACTIVE,
+	    [this, cb](const Network::HttpResponse &resp) {
+		    std::vector<Message> results;
+		    if (resp.success && resp.statusCode == 200) {
+			    rapidjson::Document doc;
+			    doc.Parse(resp.body.c_str());
+			    if (!doc.HasParseError() && doc.IsObject() && doc.HasMember("messages") && doc["messages"].IsArray()) {
+				    for (const auto &group : doc["messages"].GetArray()) {
+					    if (!group.IsArray()) {
+						    continue;
+					    }
+					    for (const auto &mObj : group.GetArray()) {
+						    if (mObj.IsObject() && Utils::Json::getBool(mObj, "hit")) {
+							    results.push_back(parseSingleMessage(mObj));
+							    break;
+						    }
+					    }
+				    }
+			    }
+		    }
+		    if (cb) {
+			    cb(results);
+		    }
+	    },
+	    {{"Authorization", token}});
+}
+
+void DiscordClient::forwardMessage(const std::string &targetChannelId, const std::string &sourceChannelId,
+                                   const std::string &sourceMessageId, SuccessCallback cb) {
+	if (token.empty() || targetChannelId.empty() || sourceChannelId.empty() || sourceMessageId.empty()) {
+		if (cb) {
+			cb(false);
+		}
+		return;
+	}
+	rapidjson::StringBuffer s;
+	rapidjson::Writer<rapidjson::StringBuffer> writer(s);
+	writer.StartObject();
+	writer.Key("content");
+	writer.String("");
+	writer.Key("message_reference");
+	writer.StartObject();
+	writer.Key("type");
+	writer.Int(1); // FORWARD
+	writer.Key("channel_id");
+	writer.String(sourceChannelId.c_str());
+	writer.Key("message_id");
+	writer.String(sourceMessageId.c_str());
+	writer.EndObject();
+	writer.EndObject();
+
+	Network::NetworkManager::getInstance().enqueue(
+	    "https://discord.com/api/v10/channels/" + targetChannelId + "/messages", "POST", s.GetString(),
+	    Network::RequestPriority::INTERACTIVE,
+	    [cb](const Network::HttpResponse &resp) {
+		    if (cb) {
+			    cb(resp.success && resp.statusCode >= 200 && resp.statusCode < 300);
+		    }
+	    },
+	    {{"Authorization", token}, {"Content-Type", "application/json"}});
+}
+
+void DiscordClient::createPoll(const std::string &channelId, const std::string &question,
+                               const std::vector<std::string> &answers, int durationHours, bool allowMultiselect,
+                               SendMessageCallback cb) {
+	if (token.empty() || channelId.empty() || question.empty() || answers.size() < 2) {
+		if (cb) {
+			cb(Message(), false, 0);
+		}
+		return;
+	}
+	rapidjson::StringBuffer s;
+	rapidjson::Writer<rapidjson::StringBuffer> writer(s);
+	writer.StartObject();
+	writer.Key("poll");
+	writer.StartObject();
+	writer.Key("question");
+	writer.StartObject();
+	writer.Key("text");
+	writer.String(question.c_str());
+	writer.EndObject();
+	writer.Key("answers");
+	writer.StartArray();
+	for (const auto &ans : answers) {
+		if (ans.empty()) {
+			continue;
+		}
+		writer.StartObject();
+		writer.Key("poll_media");
+		writer.StartObject();
+		writer.Key("text");
+		writer.String(ans.c_str());
+		writer.EndObject();
+		writer.EndObject();
+	}
+	writer.EndArray();
+	writer.Key("duration");
+	writer.Int(std::clamp(durationHours, 1, 168));
+	writer.Key("allow_multiselect");
+	writer.Bool(allowMultiselect);
+	writer.Key("layout_type");
+	writer.Int(1);
+	writer.EndObject();
+	writer.EndObject();
+
+	Network::NetworkManager::getInstance().enqueue(
+	    "https://discord.com/api/v10/channels/" + channelId + "/messages", "POST", s.GetString(),
+	    Network::RequestPriority::INTERACTIVE,
+	    [this, cb](const Network::HttpResponse &resp) {
+		    bool ok = resp.success && resp.statusCode >= 200 && resp.statusCode < 300;
+		    if (cb) {
+			    cb(ok ? parseSingleMessage(resp.body) : Message(), ok, (int)resp.statusCode);
+		    }
+	    },
+	    {{"Authorization", token}, {"Content-Type", "application/json"}});
+}
+
+void DiscordClient::fetchRecentMentions(MessagesCallback cb) {
+	if (token.empty()) {
+		if (cb) {
+			cb({});
+		}
+		return;
+	}
+	Network::NetworkManager::getInstance().enqueue(
+	    "https://discord.com/api/v10/users/@me/mentions?limit=25&roles=true&everyone=true", "GET", "",
+	    Network::RequestPriority::INTERACTIVE,
+	    [this, cb](const Network::HttpResponse &resp) {
+		    if (!resp.success || resp.statusCode != 200) {
+			    if (cb) {
+				    cb({});
+			    }
+			    return;
+		    }
+		    if (cb) {
+			    cb(parseMessages(resp.body));
+		    }
+	    },
+	    {{"Authorization", token}});
+}
+
+void DiscordClient::createThread(const std::string &channelId, const std::string &name, const std::string &messageId,
+                                 const std::string &initialContent, std::function<void(const Channel &, bool)> cb) {
+	std::string trimmedName = Utils::String::trim(name);
+	if (token.empty() || channelId.empty() || trimmedName.empty()) {
+		if (cb) {
+			cb(Channel(), false);
+		}
+		return;
+	}
+
+	Channel parent = getChannel(channelId);
+	bool isForum = (parent.type == 15 || parent.type == 16);
+	std::string url = messageId.empty()
+	                      ? ("https://discord.com/api/v10/channels/" + channelId + "/threads")
+	                      : ("https://discord.com/api/v10/channels/" + channelId + "/messages/" + messageId + "/threads");
+
+	rapidjson::StringBuffer s;
+	rapidjson::Writer<rapidjson::StringBuffer> writer(s);
+	writer.StartObject();
+	writer.Key("name");
+	writer.String(trimmedName.c_str());
+	writer.Key("auto_archive_duration");
+	writer.Int(1440);
+	if (messageId.empty() && !isForum) {
+		writer.Key("type");
+		writer.Int(11); // PUBLIC_THREAD
+	}
+	if (isForum) {
+		writer.Key("message");
+		writer.StartObject();
+		writer.Key("content");
+		std::string bodyText = initialContent.empty() ? trimmedName : initialContent;
+		writer.String(bodyText.c_str());
+		writer.EndObject();
+	}
+	writer.EndObject();
+
+	Network::NetworkManager::getInstance().enqueue(
+	    url, "POST", s.GetString(), Network::RequestPriority::INTERACTIVE,
+	    [this, channelId, initialContent, isForum, cb](const Network::HttpResponse &resp) {
+		    Channel thread;
+		    if (!resp.success || resp.statusCode < 200 || resp.statusCode >= 300) {
+			    if (cb) {
+				    cb(thread, false);
+			    }
+			    return;
+		    }
+		    rapidjson::Document doc;
+		    doc.Parse(resp.body.c_str());
+		    if (doc.HasParseError() || !doc.IsObject()) {
+			    if (cb) {
+				    cb(thread, false);
+			    }
+			    return;
+		    }
+		    parseChannelObject(doc, thread);
+		    if (!thread.id.empty()) {
+			    handleChannelCreateUpdate(doc, getGuildIdFromChannel(channelId));
+			    if (!isForum && !initialContent.empty()) {
+				    sendMessage(thread.id, initialContent);
+			    }
+		    }
+		    if (cb) {
+			    cb(thread, !thread.id.empty());
+		    }
+	    },
+	    {{"Authorization", token}, {"Content-Type", "application/json"}});
+}
+
+void DiscordClient::joinThread(const std::string &threadId, SuccessCallback cb) {
+	if (token.empty() || threadId.empty()) {
+		if (cb) {
+			cb(false);
+		}
+		return;
+	}
+	Network::NetworkManager::getInstance().enqueue(
+	    "https://discord.com/api/v10/channels/" + threadId + "/thread-members/@me", "PUT", "",
+	    Network::RequestPriority::INTERACTIVE,
+	    [cb](const Network::HttpResponse &resp) {
+		    if (cb) {
+			    cb(resp.success && resp.statusCode >= 200 && resp.statusCode < 300);
+		    }
+	    },
+	    {{"Authorization", token}});
+}
+
+void DiscordClient::leaveThread(const std::string &threadId, SuccessCallback cb) {
+	if (token.empty() || threadId.empty()) {
+		if (cb) {
+			cb(false);
+		}
+		return;
+	}
+	Network::NetworkManager::getInstance().enqueue(
+	    "https://discord.com/api/v10/channels/" + threadId + "/thread-members/@me", "DELETE", "",
+	    Network::RequestPriority::INTERACTIVE,
+	    [cb](const Network::HttpResponse &resp) {
+		    if (cb) {
+			    cb(resp.success && resp.statusCode >= 200 && resp.statusCode < 300);
+		    }
+	    },
+	    {{"Authorization", token}});
+}
+
+void DiscordClient::acceptInvite(const std::string &inviteCodeOrUrl, std::function<void(const InviteInfo &, bool)> cb) {
+	std::string code = extractInviteCode(inviteCodeOrUrl);
+	if (token.empty() || code.empty()) {
+		if (cb) {
+			cb(InviteInfo(), false);
+		}
+		return;
+	}
+	Network::NetworkManager::getInstance().enqueue(
+	    "https://discord.com/api/v10/invites/" + code, "POST", "{}", Network::RequestPriority::INTERACTIVE,
+	    [cb, code](const Network::HttpResponse &resp) {
+		    InviteInfo info;
+		    info.code = code;
+		    bool ok = resp.success && resp.statusCode >= 200 && resp.statusCode < 300;
+		    if (ok) {
+			    rapidjson::Document doc;
+			    doc.Parse(resp.body.c_str());
+			    if (!doc.HasParseError() && doc.IsObject()) {
+				    if (doc.HasMember("guild") && doc["guild"].IsObject()) {
+					    info.guildId = Utils::Json::getString(doc["guild"], "id");
+					    info.guildName = Utils::Json::getString(doc["guild"], "name");
+				    }
+				    if (doc.HasMember("channel") && doc["channel"].IsObject()) {
+					    info.channelName = Utils::Json::getString(doc["channel"], "name");
+				    }
+			    }
+		    }
+		    if (cb) {
+			    cb(info, ok);
+		    }
+	    },
+	    {{"Authorization", token}, {"Content-Type", "application/json"}});
+}
+
+void DiscordClient::createInvite(const std::string &channelId, int maxAgeSeconds,
+                                 std::function<void(const std::string &, bool)> cb) {
+	if (token.empty() || channelId.empty()) {
+		if (cb) {
+			cb("", false);
+		}
+		return;
+	}
+	std::string body = "{\"max_age\":" + std::to_string(maxAgeSeconds) + ",\"max_uses\":0,\"unique\":false}";
+	Network::NetworkManager::getInstance().enqueue(
+	    "https://discord.com/api/v10/channels/" + channelId + "/invites", "POST", body,
+	    Network::RequestPriority::INTERACTIVE,
+	    [cb](const Network::HttpResponse &resp) {
+		    std::string code;
+		    bool ok = resp.success && resp.statusCode >= 200 && resp.statusCode < 300;
+		    if (ok) {
+			    rapidjson::Document doc;
+			    doc.Parse(resp.body.c_str());
+			    if (!doc.HasParseError() && doc.IsObject()) {
+				    code = Utils::Json::getString(doc, "code");
+			    }
+		    }
+		    if (cb) {
+			    cb(code, ok && !code.empty());
+		    }
+	    },
+	    {{"Authorization", token}, {"Content-Type", "application/json"}});
+}
+
+void DiscordClient::leaveGuild(const std::string &guildId, SuccessCallback cb) {
+	if (token.empty() || guildId.empty()) {
+		if (cb) {
+			cb(false);
+		}
+		return;
+	}
+	Network::NetworkManager::getInstance().enqueue(
+	    "https://discord.com/api/v10/users/@me/guilds/" + guildId, "DELETE", "", Network::RequestPriority::INTERACTIVE,
+	    [this, guildId, cb](const Network::HttpResponse &resp) {
+		    bool ok = resp.success && resp.statusCode >= 200 && resp.statusCode < 300;
+		    if (ok) {
+			    std::lock_guard<std::recursive_mutex> lock(clientMutex);
+			    guilds.erase(std::remove_if(guilds.begin(), guilds.end(),
+			                                [&](const Guild &g) { return g.id == guildId; }),
+			                 guilds.end());
+			    guildDataDirty.store(true);
+		    }
+		    if (cb) {
+			    cb(ok);
+		    }
+	    },
+	    {{"Authorization", token}});
 }
 
 } // namespace Discord

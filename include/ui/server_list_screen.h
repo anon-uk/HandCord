@@ -128,6 +128,10 @@ class ServerListScreen : public Screen {
 	bool muteMenuHasUnread = false;
 	bool muteMenuIsVoice = false;
 	bool muteMenuHasThreads = false;
+	bool muteMenuIsDm = false;
+	bool leaveConfirmOpen = false;
+	std::string leaveConfirmGuildId;
+	std::string leaveConfirmGuildName;
 	std::string muteMenuExpireLabel; // format: "M/D HH:MM" or empty
 	float muteMenuAnchorX = 76.0f;
 	float muteMenuAnchorY = 120.0f;

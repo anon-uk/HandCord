@@ -166,6 +166,54 @@ void ForumScreen::update() {
 		}
 	}
 
+	if (kDown & KEY_Y) {
+		SwkbdState swkbd;
+		char titleBuf[101] = {0};
+		swkbdInit(&swkbd, SWKBD_TYPE_NORMAL, 2, sizeof(titleBuf) - 1);
+		swkbdSetHintText(&swkbd, TR("thread.title_hint").c_str());
+		swkbdSetButton(&swkbd, SWKBD_BUTTON_LEFT, TR("common.cancel").c_str(), false);
+		swkbdSetButton(&swkbd, SWKBD_BUTTON_RIGHT, TR("common.ok").c_str(), true);
+		if (swkbdInputText(&swkbd, titleBuf, sizeof(titleBuf)) == SWKBD_BUTTON_RIGHT && titleBuf[0] != '\0') {
+			char msgBuf[512] = {0};
+			swkbdInit(&swkbd, SWKBD_TYPE_NORMAL, 2, sizeof(msgBuf) - 1);
+			swkbdSetHintText(&swkbd, TR("thread.message_hint").c_str());
+			swkbdSetButton(&swkbd, SWKBD_BUTTON_LEFT, TR("common.cancel").c_str(), false);
+			swkbdSetButton(&swkbd, SWKBD_BUTTON_RIGHT, TR("common.send").c_str(), true);
+			SwkbdButton mb = swkbdInputText(&swkbd, msgBuf, sizeof(msgBuf));
+			std::string initial = (mb == SWKBD_BUTTON_RIGHT) ? std::string(msgBuf) : "";
+			auto token = aliveToken;
+			Discord::DiscordClient::getInstance().createThread(
+			    channelId, titleBuf, "", initial, [this, token](const Discord::Channel &created, bool ok) {
+				    if (!*token) {
+					    return;
+				    }
+				    if (ok && !created.id.empty()) {
+					    ScreenManager::getInstance().showToast(TR("thread.created"));
+					    Discord::DiscordClient::getInstance().setSelectedChannelId(created.id);
+					    ScreenManager::getInstance().pushScreen(ScreenType::MESSAGES);
+				    } else {
+					    ScreenManager::getInstance().showToast(TR("thread.create_failed"));
+				    }
+			    });
+		}
+		return;
+	}
+
+	if (kDown & KEY_X) {
+		if (selectedIndex >= 0 && selectedIndex < (int)threads.size()) {
+			const auto &thread = threads[selectedIndex].channel;
+			if (kHeld & KEY_L) {
+				Discord::DiscordClient::getInstance().leaveThread(thread.id, [](bool ok) {
+					ScreenManager::getInstance().showToast(TR(ok ? "thread.left" : "common.error"));
+				});
+			} else {
+				Discord::DiscordClient::getInstance().joinThread(thread.id, [](bool ok) {
+					ScreenManager::getInstance().showToast(TR(ok ? "thread.joined" : "common.error"));
+				});
+			}
+		}
+	}
+
 	if (kDown & KEY_A) {
 		if (selectedIndex >= 0 && selectedIndex < (int)threads.size()) {
 			const auto &thread = threads[selectedIndex].channel;
@@ -275,8 +323,8 @@ void ForumScreen::renderBottom(C3D_RenderTarget *target) {
 
 	float controlsY = 240.0f - 25.0f;
 
-	drawText(10.0f, controlsY, 0.5f, 0.4f, 0.4f, ScreenManager::colorTextMuted(),
-	         "\uE079\uE07A: " + TR("common.navigate") + "  \uE000: " + TR("common.open") +
+	drawText(8.0f, controlsY + 2.0f, 0.5f, 0.36f, 0.36f, ScreenManager::colorTextMuted(),
+	         "\uE000: " + TR("common.open") + "  \uE003: " + TR("thread.new") + "  \uE002: " + TR("thread.join") +
 	             "  \uE001: " + TR("common.back"));
 }
 

@@ -79,23 +79,20 @@ void AboutScreen::renderTop(C3D_RenderTarget *target) {
 	drawCircle(350, 40, 0.1f, 60.0f, C2D_Color32(88, 101, 242, 40));
 	drawCircle(50, 200, 0.1f, 80.0f, C2D_Color32(235, 69, 158, 30));
 
-	C3D_Tex *logo = ImageManager::getInstance().getLocalImage("romfs:/discord.png", true);
+	C3D_Tex *logo = ImageManager::getInstance().getLocalImage("romfs:/handcord-icon.png", true);
 	if (logo) {
-		ImageManager::ImageInfo info = ImageManager::getInstance().getImageInfo("romfs:/discord.png");
-		Tex3DS_SubTexture sub;
-		sub.width = (u16)info.originalW;
-		sub.height = (u16)info.originalH;
-		sub.left = 0.0f;
-		sub.top = 0.0f;
-		sub.right = (float)info.originalW / logo->width;
-		sub.bottom = (float)info.originalH / logo->height;
+		ImageManager::ImageInfo info = ImageManager::getInstance().getImageInfo("romfs:/handcord-icon.png");
+		float uMax = (float)info.originalW / logo->width;
+		float vMax = (float)info.originalH / logo->height;
+		Tex3DS_SubTexture sub = {(u16)info.originalW, (u16)info.originalH, 0.0f, 1.0f, uMax, 1.0f - vMax};
 		C2D_Image img = {logo, &sub};
 
-		float scale = 80.0f / info.originalW;
-		C2D_DrawImageAtRotated(img, centerX, centerY - 20.0f + logoBounce, 0.5f, -M_PI / 2.0f, nullptr, scale, scale);
+		float drawSize = 76.0f;
+		float scale = drawSize / info.originalW;
+		C2D_DrawImageAt(img, centerX - drawSize / 2.0f, centerY - 62.0f + logoBounce, 0.5f, nullptr, scale, scale);
 	}
 
-	drawCenteredRichText(centerY + 30.0f, 0.5f, 0.8f, 0.8f, ScreenManager::colorText(), "TriCord", 400.0f);
+	drawCenteredRichText(centerY + 30.0f, 0.5f, 0.8f, 0.8f, ScreenManager::colorText(), "HandCord", 400.0f);
 
 	std::string verStr = "Version " + std::string(APP_VERSION);
 	drawCenteredText(centerY + 55.0f, 0.5f, 0.5f, 0.5f, ScreenManager::colorTextMuted(), verStr, 400.0f);
@@ -131,7 +128,8 @@ void AboutScreen::renderBottom(C3D_RenderTarget *target) {
 	};
 
 	drawSectionTitle("Credits", true);
-	drawEntry("2b-zipper", "Lead Developer");
+	drawEntry("anon-uk", "HandCord Developer");
+	drawEntry("2b-zipper", "Original TriCord Creator");
 	drawEntry("Str4ky", "French Translation");
 	drawEntry("AverageJohtonian", "Spanish Translation");
 	drawEntry("RossoDev", "Italian Translation");
@@ -151,7 +149,7 @@ void AboutScreen::renderBottom(C3D_RenderTarget *target) {
 		y += 13.0f;
 	};
 	drawLib("libctru, citro3d, citro2d");
-	drawLib("libcurl, mbedtls, zlib");
+	drawLib("libcurl, mbedtls, zlib, FFmpeg");
 	drawLib("libopus, mlspp, libdave");
 	drawLib("WebRTC AECM, ThorVG");
 	drawLib("RapidJSON, stb_image, qrcodegen");
@@ -164,7 +162,7 @@ void AboutScreen::renderBottom(C3D_RenderTarget *target) {
 	drawSectionTitle("Source Code");
 	drawText(x + 8.0f, y, 0.5f, 0.36f, 0.36f, ScreenManager::colorTextMuted(), "Licensed under GPL v3.0");
 	y += 13.0f;
-	drawRichText(x + 8.0f, y, 0.5f, 0.36f, 0.36f, ScreenManager::colorLink(), "https://github.com/2b-zipper/TriCord");
+	drawRichText(x + 8.0f, y, 0.5f, 0.36f, 0.36f, ScreenManager::colorLink(), "https://github.com/anon-uk/HandCord");
 
 	y += 25.0f;
 	C2D_DrawRectSolid(x, y, 0.5f, 280.0f, 1.0f, ScreenManager::colorSeparator());
@@ -193,7 +191,7 @@ void AboutScreen::renderBottom(C3D_RenderTarget *target) {
 	maxScroll = std::max(0.0f, (y + scrollOffset) - (BOTTOM_SCREEN_HEIGHT - 35.0f));
 
 	C2D_DrawRectSolid(0.0f, 0.0f, 0.8f, 320.0f, 35.0f, ScreenManager::colorBackgroundDark());
-	drawText(35.0f, 10.0f, 0.85f, 0.5f, 0.5f, ScreenManager::colorText(), "About TriCord");
+	drawText(35.0f, 10.0f, 0.85f, 0.5f, 0.5f, ScreenManager::colorText(), TR("menu.about"));
 	C2D_DrawRectSolid(10.0f, 32.0f, 0.85f, 300.0f, 1.0f, ScreenManager::colorSeparator());
 
 	drawCenteredText(240.0f - 22.0f, 0.9f, 0.4f, 0.4f, ScreenManager::colorTextMuted(),

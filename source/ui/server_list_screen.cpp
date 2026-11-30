@@ -398,32 +398,71 @@ static const int MENU_MARK_READ = INT_MIN + 2;
 static const int MENU_OPEN_LEVELS = INT_MIN + 3;
 static const int MENU_OPEN_CHAT = INT_MIN + 4;
 static const int MENU_OPEN_THREADS = INT_MIN + 5;
+static const int MENU_CLOSE_DM = INT_MIN + 6;
+static const int MENU_PINS = INT_MIN + 7;
+static const int MENU_SEARCH = INT_MIN + 8;
+static const int MENU_MEMBERS = INT_MIN + 9;
+static const int MENU_CREATE_INVITE = INT_MIN + 10;
+static const int MENU_CREATE_THREAD = INT_MIN + 11;
+static const int MENU_JOIN_SERVER = INT_MIN + 12;
+static const int MENU_LEAVE_SERVER = INT_MIN + 13;
 
 static bool opensSubmenu(int tw) { return tw == MENU_OPEN_DURATION || tw == MENU_OPEN_LEVELS; }
 
 void ServerListScreen::buildTopLevelMenu(bool currentlyMuted, bool hasUnread) {
 	muteMenuOptions.clear();
 	muteMenuTimeWindows.clear();
-	if (muteMenuIsChannel && muteMenuIsVoice) {
-		muteMenuOptions.push_back(TR("channel.menu.open_chat"));
-		muteMenuTimeWindows.push_back(MENU_OPEN_CHAT);
-	}
-	if (muteMenuIsChannel && muteMenuHasThreads) {
-		muteMenuOptions.push_back(TR("channel.menu.threads"));
-		muteMenuTimeWindows.push_back(MENU_OPEN_THREADS);
-	}
-	if (currentlyMuted) {
-		muteMenuOptions.push_back(TR(muteMenuIsChannel ? "channel.mute.unmute" : "server.mute.unmute"));
-		muteMenuTimeWindows.push_back(0);
+	if (muteMenuIsChannel && muteMenuIsDm) {
+		muteMenuOptions.push_back(TR("channel.menu.pins"));
+		muteMenuTimeWindows.push_back(MENU_PINS);
+		muteMenuOptions.push_back(TR("channel.menu.search"));
+		muteMenuTimeWindows.push_back(MENU_SEARCH);
+		if (hasUnread) {
+			muteMenuOptions.push_back(TR("server.menu.mark_read"));
+			muteMenuTimeWindows.push_back(MENU_MARK_READ);
+		}
+		muteMenuOptions.push_back(TR("dm.close"));
+		muteMenuTimeWindows.push_back(MENU_CLOSE_DM);
 	} else {
-		muteMenuOptions.push_back(TR(muteMenuIsChannel ? "channel.menu.mute" : "server.menu.mute"));
-		muteMenuTimeWindows.push_back(MENU_OPEN_DURATION);
-	}
-	muteMenuOptions.push_back(TR("notify.settings"));
-	muteMenuTimeWindows.push_back(MENU_OPEN_LEVELS);
-	if (hasUnread) {
-		muteMenuOptions.push_back(TR("server.menu.mark_read"));
-		muteMenuTimeWindows.push_back(MENU_MARK_READ);
+		if (muteMenuIsChannel && muteMenuIsVoice) {
+			muteMenuOptions.push_back(TR("channel.menu.open_chat"));
+			muteMenuTimeWindows.push_back(MENU_OPEN_CHAT);
+		}
+		if (muteMenuIsChannel && muteMenuHasThreads) {
+			muteMenuOptions.push_back(TR("channel.menu.threads"));
+			muteMenuTimeWindows.push_back(MENU_OPEN_THREADS);
+		}
+		if (muteMenuIsChannel && !muteMenuIsVoice) {
+			muteMenuOptions.push_back(TR("channel.menu.pins"));
+			muteMenuTimeWindows.push_back(MENU_PINS);
+			muteMenuOptions.push_back(TR("channel.menu.search"));
+			muteMenuTimeWindows.push_back(MENU_SEARCH);
+			muteMenuOptions.push_back(TR("channel.menu.members"));
+			muteMenuTimeWindows.push_back(MENU_MEMBERS);
+			muteMenuOptions.push_back(TR("channel.menu.create_thread"));
+			muteMenuTimeWindows.push_back(MENU_CREATE_THREAD);
+			muteMenuOptions.push_back(TR("channel.menu.invite"));
+			muteMenuTimeWindows.push_back(MENU_CREATE_INVITE);
+		}
+		if (currentlyMuted) {
+			muteMenuOptions.push_back(TR(muteMenuIsChannel ? "channel.mute.unmute" : "server.mute.unmute"));
+			muteMenuTimeWindows.push_back(0);
+		} else {
+			muteMenuOptions.push_back(TR(muteMenuIsChannel ? "channel.menu.mute" : "server.menu.mute"));
+			muteMenuTimeWindows.push_back(MENU_OPEN_DURATION);
+		}
+		muteMenuOptions.push_back(TR("notify.settings"));
+		muteMenuTimeWindows.push_back(MENU_OPEN_LEVELS);
+		if (hasUnread) {
+			muteMenuOptions.push_back(TR("server.menu.mark_read"));
+			muteMenuTimeWindows.push_back(MENU_MARK_READ);
+		}
+		if (!muteMenuIsChannel) {
+			muteMenuOptions.push_back(TR("server.menu.join"));
+			muteMenuTimeWindows.push_back(MENU_JOIN_SERVER);
+			muteMenuOptions.push_back(TR("server.menu.leave"));
+			muteMenuTimeWindows.push_back(MENU_LEAVE_SERVER);
+		}
 	}
 	muteMenuOptions.push_back(TR("common.cancel"));
 	muteMenuTimeWindows.push_back(INT_MIN);
@@ -566,6 +605,7 @@ void ServerListScreen::openMuteMenu(const std::string &guildId) {
 	muteMenuTargetId = guildId;
 	muteMenuIsChannel = false;
 	muteMenuIsVoice = false;
+	muteMenuIsDm = false;
 	muteMenuHasThreads = false;
 	muteMenuAnchorX = SIDEBAR_WIDTH + 4.0f;
 	int rel = selectedIndex - scrollOffset;
@@ -619,6 +659,7 @@ void ServerListScreen::openChannelMuteMenu(const std::string &channelId, int cha
 	muteMenuTargetId = channelId;
 	muteMenuIsChannel = true;
 	muteMenuIsVoice = channelType == 2 || channelType == 13;
+	muteMenuIsDm = channelType == 1 || channelType == 3;
 	muteMenuAnchorX = 4.0f;
 	int rel = selectedChannelIndex - channelScrollOffset;
 	muteMenuAnchorY = (rel >= 0 && rel < 9) ? 26.0f + rel * 22.0f + 11.0f : 120.0f;
@@ -758,7 +799,8 @@ void ServerListScreen::drawMuteMenu() {
 	}
 	drawOverlay(0.98f);
 
-	const float ITEM_H = 22.0f;
+	int n0 = (int)muteMenuL0Options.size();
+	const float ITEM_H = (n0 > 9) ? 18.0f : (n0 > 7 ? 20.0f : 22.0f);
 	const float PAD_V = 4.0f;
 	const float PAD_L = 10.0f;
 	const float SEP_H = 1.0f;
@@ -776,7 +818,6 @@ void ServerListScreen::drawMuteMenu() {
 
 	const float SUBTITLE_EXTRA = 8.0f;
 	bool hasExpireLabel = !muteMenuExpireLabel.empty();
-	int n0 = (int)muteMenuL0Options.size();
 	float h0 = 2.0f * PAD_V + (float)n0 * ITEM_H + SEP_H + (hasExpireLabel ? SUBTITLE_EXTRA : 0.0f);
 	float x0 = muteMenuAnchorX;
 	float y0 = muteMenuAnchorY - h0 / 2.0f;
@@ -1098,6 +1139,19 @@ void ServerListScreen::update() {
 
 	applyThreadProbeResults();
 
+	if (leaveConfirmOpen) {
+		if (kDown & KEY_A) {
+			std::string gid = leaveConfirmGuildId;
+			leaveConfirmOpen = false;
+			Discord::DiscordClient::getInstance().leaveGuild(gid, [](bool ok) {
+				ScreenManager::getInstance().showToast(TR(ok ? "server.left" : "common.error"));
+			});
+		} else if (kDown & KEY_B) {
+			leaveConfirmOpen = false;
+		}
+		return;
+	}
+
 	if (isMuteMenuOpen) {
 		if (kDown & KEY_DOWN && muteMenuIndex < (int)muteMenuOptions.size() - 1) {
 			muteMenuIndex++;
@@ -1134,6 +1188,74 @@ void ServerListScreen::update() {
 					isMuteMenuOpen = false;
 					ScreenManager::getInstance().setForumChannelId(muteMenuTargetId);
 					ScreenManager::getInstance().pushScreen(ScreenType::FORUM_CHANNEL);
+				} else if (tw == MENU_PINS || tw == MENU_SEARCH || tw == MENU_MEMBERS) {
+					isMuteMenuOpen = false;
+					Discord::DiscordClient::getInstance().setSelectedChannelId(muteMenuTargetId);
+					ScreenManager::getInstance().setPendingChatTool(
+					    tw == MENU_PINS ? "pins" : tw == MENU_SEARCH ? "search" : "members");
+					ScreenManager::getInstance().pushScreen(ScreenType::MESSAGES);
+				} else if (tw == MENU_CLOSE_DM) {
+					isMuteMenuOpen = false;
+					Discord::DiscordClient::getInstance().closeDM(muteMenuTargetId, [](bool ok) {
+						ScreenManager::getInstance().showToast(TR(ok ? "dm.closed" : "common.error"));
+					});
+				} else if (tw == MENU_CREATE_INVITE) {
+					isMuteMenuOpen = false;
+					Discord::DiscordClient::getInstance().createInvite(
+					    muteMenuTargetId, 86400, [](const std::string &code, bool ok) {
+						    if (ok && !code.empty()) {
+							    ScreenManager::getInstance().showToast(
+							        Core::I18n::format(TR("invite.created"), code));
+						    } else {
+							    ScreenManager::getInstance().showToast(TR("invite.failed"));
+						    }
+					    });
+				} else if (tw == MENU_CREATE_THREAD) {
+					isMuteMenuOpen = false;
+					SwkbdState swkbd;
+					char buf[101] = {0};
+					swkbdInit(&swkbd, SWKBD_TYPE_NORMAL, 2, sizeof(buf) - 1);
+					swkbdSetHintText(&swkbd, TR("thread.title_hint").c_str());
+					swkbdSetButton(&swkbd, SWKBD_BUTTON_LEFT, TR("common.cancel").c_str(), false);
+					swkbdSetButton(&swkbd, SWKBD_BUTTON_RIGHT, TR("common.ok").c_str(), true);
+					if (swkbdInputText(&swkbd, buf, sizeof(buf)) == SWKBD_BUTTON_RIGHT && buf[0] != '\0') {
+						Discord::DiscordClient::getInstance().createThread(
+						    muteMenuTargetId, buf, "", "", [](const Discord::Channel &th, bool ok) {
+							    if (ok && !th.id.empty()) {
+								    ScreenManager::getInstance().showToast(TR("thread.created"));
+								    Discord::DiscordClient::getInstance().setSelectedChannelId(th.id);
+								    ScreenManager::getInstance().pushScreen(ScreenType::MESSAGES);
+							    } else {
+								    ScreenManager::getInstance().showToast(TR("thread.create_failed"));
+							    }
+						    });
+					}
+				} else if (tw == MENU_JOIN_SERVER) {
+					isMuteMenuOpen = false;
+					SwkbdState swkbd;
+					char buf[160] = {0};
+					swkbdInit(&swkbd, SWKBD_TYPE_NORMAL, 2, sizeof(buf) - 1);
+					swkbdSetHintText(&swkbd, TR("server.join_hint").c_str());
+					swkbdSetButton(&swkbd, SWKBD_BUTTON_LEFT, TR("common.cancel").c_str(), false);
+					swkbdSetButton(&swkbd, SWKBD_BUTTON_RIGHT, TR("common.ok").c_str(), true);
+					if (swkbdInputText(&swkbd, buf, sizeof(buf)) == SWKBD_BUTTON_RIGHT && buf[0] != '\0') {
+						Discord::DiscordClient::getInstance().acceptInvite(
+						    buf, [](const Discord::InviteInfo &info, bool ok) {
+							    if (ok) {
+								    ScreenManager::getInstance().showToast(
+								        info.guildName.empty() ? TR("server.joined")
+								                               : (TR("server.joined") + " " + info.guildName));
+							    } else {
+								    ScreenManager::getInstance().showToast(TR("server.join_failed"));
+							    }
+						    });
+					}
+				} else if (tw == MENU_LEAVE_SERVER) {
+					isMuteMenuOpen = false;
+					leaveConfirmGuildId = muteMenuTargetId;
+					const Discord::Guild *g = getGuild(muteMenuTargetId);
+					leaveConfirmGuildName = g ? g->name : "Server";
+					leaveConfirmOpen = true;
 				} else if (tw == MENU_MARK_READ) {
 					isMuteMenuOpen = false;
 					if (muteMenuIsChannel) {
@@ -1339,8 +1461,7 @@ void ServerListScreen::update() {
 		} else if (kDown & KEY_X) {
 			if (selectedChannelIndex >= 0 && selectedChannelIndex < (int)sortedChannels.size()) {
 				const auto &ch = sortedChannels[selectedChannelIndex];
-				// DMs have no entry in the guild notification tree, so the menu has nothing to act on.
-				if (ch.type != 4 && ch.type != 1 && ch.type != 3) {
+				if (ch.type != 4) {
 					openChannelMuteMenu(ch.id, ch.type);
 				}
 			}
@@ -1483,6 +1604,17 @@ void ServerListScreen::renderTop(C3D_RenderTarget *target) {
 
 	if (isMuteMenuOpen) {
 		drawMuteMenu();
+	}
+	if (leaveConfirmOpen) {
+		drawOverlay(0.90f);
+		float pw = 260.0f, ph = 92.0f;
+		float px = (400.0f - pw) / 2.0f, py = (240.0f - ph) / 2.0f;
+		drawPopupBackground(px, py, pw, ph, 0.92f);
+		std::string title = Core::I18n::format(TR("server.leave_confirm"), leaveConfirmGuildName);
+		drawCenteredRichText(py + 18.0f, 0.94f, 0.48f, 0.48f, ScreenManager::colorText(),
+		                     getTruncatedRichText(title, pw - 20.0f, 0.48f, 0.48f), 400.0f);
+		drawCenteredText(py + ph - 26.0f, 0.94f, 0.42f, 0.42f, ScreenManager::colorError(),
+		                 "\uE000: " + TR("server.menu.leave") + "    \uE001: " + TR("common.cancel"), 400.0f);
 	}
 }
 

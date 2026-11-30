@@ -28,9 +28,12 @@ bool trustedMediaHost(const std::string &url) {
 	const auto domain = host(url);
 	return domain == "cdn.discordapp.com" || domain == "media.discordapp.net" ||
 	       domain == "images-ext-1.discordapp.net" || domain == "images-ext-2.discordapp.net" ||
-	       domain == "media.tenor.com" || domain == "c.tenor.com" ||
+	       domain == "media.tenor.com" || domain == "media1.tenor.com" || domain == "media2.tenor.com" ||
+	       domain == "c.tenor.com" || domain == "tenor.com" ||
 	       domain == "klipy.com" || domain == "static.klipy.com" || domain == "static2.klipy.com" ||
-	       domain == "media.giphy.com" || domain == "i.giphy.com" ||
+	       domain == "cdn.klipy.com" || domain == "media.klipy.com" ||
+	       domain == "giphy.com" || domain == "media.giphy.com" || domain == "i.giphy.com" ||
+	       domain == "i.imgur.com" || domain == "i.redd.it" || domain == "preview.redd.it" ||
 	       (domain.size() == 16 && domain.substr(0, 5) == "media" &&
 	        std::isdigit(static_cast<unsigned char>(domain[5])) && domain.substr(6) == ".giphy.com");
 }
@@ -42,7 +45,9 @@ LinkKind classifyLink(const std::string &url) {
 	}
 	std::string_view path(url.data() + 8 + domain.size(), url.size() - 8 - domain.size());
 	path = path.substr(0, path.find_first_of("?#"));
-	if (domain == "klipy.com" && path.substr(0, 6) == "/gifs/") {
+	if ((domain == "klipy.com" && path.substr(0, 6) == "/gifs/") ||
+	    (domain == "tenor.com" && path.substr(0, 6) == "/view/") ||
+	    (domain == "giphy.com" && path.substr(0, 6) == "/gifs/")) {
 		return LinkKind::GIF;
 	}
 	const auto dot = path.find_last_of('.');
@@ -51,7 +56,7 @@ LinkKind classifyLink(const std::string &url) {
 	}
 	std::string ext(path.substr(dot));
 	std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return std::tolower(c); });
-	if (ext == ".gif") {
+	if (ext == ".gif" || ext == ".gifv") {
 		return LinkKind::GIF;
 	}
 	if (ext == ".mp4" || ext == ".mov" || ext == ".m4v" || ext == ".webm") {

@@ -239,7 +239,7 @@ void SettingsScreen::onEnter() {
 
 	SettingItem fileLogging;
 	fileLogging.label = "Save Logs to File";
-	fileLogging.description = "Save debug logs to SD card (sdmc:/3ds/TriCord/tricord.log)";
+	fileLogging.description = "Save debug logs to SD card (sdmc:/3ds/HandCord/handcord.log)";
 	fileLogging.type = SettingItemType::TOGGLE;
 	fileLogging.value = Config::getInstance().isFileLoggingEnabled() ? 1 : 0;
 	fileLogging.min = 0;
