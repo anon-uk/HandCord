@@ -1,5 +1,6 @@
 #include "discord/discord_client.h"
 #include "core/config.h"
+#include "core/sleep_manager.h"
 #include "discord/avatar_cache.h"
 #include "core/i18n.h"
 #include "log.h"
@@ -2184,6 +2185,9 @@ void DiscordClient::handleMessageCreate(const rapidjson::Value &d) {
 
 	if (playSound && Config::getInstance().isNotificationSoundEnabled()) {
 		Utils::SoundPlayer::getInstance().play(Utils::Sound::NOTIFICATION);
+	}
+	if (playSound && Config::getInstance().isNotificationLedEnabled()) {
+		Core::SleepManager::getInstance().triggerNotificationLed();
 	}
 
 	// Any message in an unmuted private channel counts towards the badge.

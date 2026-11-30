@@ -117,6 +117,14 @@ class Config {
 	void setTypingIndicatorEnabled(bool enabled);
 	bool isNotificationSoundEnabled() const { return notificationSound; }
 	void setNotificationSoundEnabled(bool enabled);
+	bool isNotificationLedEnabled() const { return notificationLed; }
+	void setNotificationLedEnabled(bool enabled);
+	int getNotificationLedColor() const { return notificationLedColor; }
+	void setNotificationLedColor(int colorIndex);
+	bool isLidStandbyEnabled() const { return lidStandbyEnabled; }
+	void setLidStandbyEnabled(bool enabled);
+	int getLidStandbyMinutes() const { return lidStandbyMinutes; }
+	void setLidStandbyMinutes(int minutes);
 	bool isFileLoggingEnabled() const { return fileLoggingEnabled; }
 	void setFileLoggingEnabled(bool enabled);
 
@@ -172,6 +180,10 @@ class Config {
 	int themeType;
 	bool typingIndicatorEnabled;
 	bool notificationSound;
+	bool notificationLed = true;
+	int notificationLedColor = 0; // 0=StreetPass Green, 1=Blurple, 2=Amber, 3=Pink, 4=Cyan
+	bool lidStandbyEnabled = false;
+	int lidStandbyMinutes = 30; // 15, 30, 60, 120, 240, 0=Unlimited
 	bool fileLoggingEnabled;
 	bool disclaimerAccepted;
 	bool showAvatars;

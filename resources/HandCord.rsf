@@ -159,11 +159,13 @@ AccessControlInfo:
    - frd:u
    - fs:USER
    - gsp::Gpu
+   - gsp::Lcd
    - hid:USER
    - http:C
    - ir:rst
    - ir:u
    - ir:USER
+   - mcu::HWC
    - mic:u
    - ndm:u
    - news:u

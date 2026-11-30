@@ -1,4 +1,5 @@
 #include "core/config.h"
+#include "core/sleep_manager.h"
 #include "core/updater.h"
 #include "discord/discord_client.h"
 #include "discord/voice_client.h"
@@ -123,12 +124,20 @@ int main(int argc, char **argv) {
 	UI::ImageManager::getInstance().init();
 	Discord::DiscordClient::getInstance().init();
 	UI::ScreenManager::getInstance().init();
+	Core::SleepManager::getInstance().init();
 	if (Config::getInstance().isAutoCheckUpdatesEnabled()) {
 		Core::Updater::getInstance().checkForUpdates(true);
 	}
 
 	while (aptMainLoop()) {
 		hidScanInput();
+		Core::SleepManager::getInstance().update();
+
+		if (Core::SleepManager::getInstance().isInStandby()) {
+			Discord::DiscordClient::getInstance().update();
+			svcSleepThread(80 * 1000 * 1000LL);
+			continue;
+		}
 
 		UI::ScreenManager::getInstance().update();
 		Discord::DiscordClient::getInstance().update();
@@ -150,6 +159,7 @@ int main(int argc, char **argv) {
 	// Network first: its workers run callbacks into everything below.
 	Network::NetworkManager::getInstance().shutdown();
 	Discord::DiscordClient::getInstance().shutdown();
+	Core::SleepManager::getInstance().shutdown();
 	UI::ScreenManager::getInstance().shutdown();
 	UI::ImageManager::getInstance().shutdown();
 	Utils::SoundPlayer::getInstance().shutdown();

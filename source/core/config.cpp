@@ -272,6 +272,18 @@ void Config::loadSettings() {
 			if (doc.HasMember("notification_sound") && doc["notification_sound"].IsBool()) {
 				notificationSound = doc["notification_sound"].GetBool();
 			}
+			if (doc.HasMember("notification_led") && doc["notification_led"].IsBool()) {
+				notificationLed = doc["notification_led"].GetBool();
+			}
+			if (doc.HasMember("notification_led_color") && doc["notification_led_color"].IsInt()) {
+				notificationLedColor = std::clamp(doc["notification_led_color"].GetInt(), 0, 4);
+			}
+			if (doc.HasMember("lid_standby_enabled") && doc["lid_standby_enabled"].IsBool()) {
+				lidStandbyEnabled = doc["lid_standby_enabled"].GetBool();
+			}
+			if (doc.HasMember("lid_standby_minutes") && doc["lid_standby_minutes"].IsInt()) {
+				lidStandbyMinutes = std::max(0, doc["lid_standby_minutes"].GetInt());
+			}
 			if (doc.HasMember("file_logging") && doc["file_logging"].IsBool()) {
 				fileLoggingEnabled = doc["file_logging"].GetBool();
 			}
@@ -344,6 +356,14 @@ void Config::saveSettings() {
 	writer.Bool(typingIndicatorEnabled);
 	writer.Key("notification_sound");
 	writer.Bool(notificationSound);
+	writer.Key("notification_led");
+	writer.Bool(notificationLed);
+	writer.Key("notification_led_color");
+	writer.Int(notificationLedColor);
+	writer.Key("lid_standby_enabled");
+	writer.Bool(lidStandbyEnabled);
+	writer.Key("lid_standby_minutes");
+	writer.Int(lidStandbyMinutes);
 	writer.Key("file_logging");
 	writer.Bool(fileLoggingEnabled);
 	writer.Key("disclaimer_accepted");
@@ -430,6 +450,26 @@ void Config::setTypingIndicatorEnabled(bool enabled) {
 
 void Config::setNotificationSoundEnabled(bool enabled) {
 	notificationSound = enabled;
+	saveSettings();
+}
+
+void Config::setNotificationLedEnabled(bool enabled) {
+	notificationLed = enabled;
+	saveSettings();
+}
+
+void Config::setNotificationLedColor(int colorIndex) {
+	notificationLedColor = std::clamp(colorIndex, 0, 4);
+	saveSettings();
+}
+
+void Config::setLidStandbyEnabled(bool enabled) {
+	lidStandbyEnabled = enabled;
+	saveSettings();
+}
+
+void Config::setLidStandbyMinutes(int minutes) {
+	lidStandbyMinutes = std::max(0, minutes);
 	saveSettings();
 }
 

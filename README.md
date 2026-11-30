@@ -1,7 +1,7 @@
 # HandCord
 ![License](https://img.shields.io/badge/license-GPLv3-green)
 ![Platform](https://img.shields.io/badge/platform-Nintendo%203DS-red)
-![Version](https://img.shields.io/badge/version-1.2.0-5865F2)
+![Version](https://img.shields.io/badge/version-1.3.0-5865F2)
 
 Full-featured Discord client for Nintendo 3DS, forked from and expanding upon [TriCord](https://github.com/2b-zipper/TriCord).
 
@@ -29,6 +29,7 @@ This software is provided **"as is"**, and you use it at your own risk. The use 
 - **Polls & Expressions**: Vote on polls, **Create Polls** directly from the `+` composer, **Trending GIFs & Saved GIF Favorites** picker, server emojis, and animated APNG/Lottie stickers
 - **Server, Channel, Thread & Moderation Tools**: **Quick Switcher** (`Y` in Server/Channel list or Hamburger Menu), Server folders, **Member List**, **Create / View / Join / Leave Threads**, **Join Server via Invite**, **Create Invite**, **Leave Server**, **Server Moderation** (Kick, Ban, 10m Timeout, Manage Member Roles, Edit Channel Topic), and per-server/per-channel mute & notification settings
 - **Own Profile, Custom Status & Inbox**: **Edit Own Profile** (display name, bio, pronouns, upload avatar from SD card), **Per-Server Nickname** editing, **Custom Status** text, full **User Profile** viewer (bio, pronouns, accent banner, role chips, mutual servers, DM/Friend/Block/Moderation actions), `@mention` & `#channel` composer pickers, and **Mentions Inbox** with one-tap jump to message
+- **StreetPass Notification LED & Timed Lid-Closed Standby**: Pulse the 3DS hinge LED (StreetPass Green, Discord Blurple, Amber, Pink, or Cyan) on incoming DMs & `@mentions`, plus an optional **Lid-Closed Standby** mode (screens off, low-CPU standby) with configurable duration (`15m`, `30m`, `1h`, `2h`, `4h`, `Unlimited`) and automatic low-battery cutoff that relinquishes control back to genuine 3DS hardware sleep
 - **In-App Updater**: Automatic startup check (configurable in **Settings → General**) plus manual **Check for Updates** in **About HandCord** with live download progress bar, release notes preview, direct `.cia` installation via `am:net` + relaunch, and atomic `.3dsx` self-replacement
 - **Customizable UI**: Dark, Light, and custom JSON [themes](THEME_FORMAT.md), optional 800 px wide top screen mode, and multi-language support
 

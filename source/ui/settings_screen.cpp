@@ -2,6 +2,7 @@
 #include "ui/settings_screen.h"
 #include "core/config.h"
 #include "core/i18n.h"
+#include "core/sleep_manager.h"
 #include "core/updater.h"
 #include "log.h"
 #include "ui/screen_manager.h"
@@ -251,6 +252,96 @@ void SettingsScreen::onEnter() {
 	};
 	notificationSound.onUpdate = [](int val) { Config::getInstance().setNotificationSoundEnabled(val == 1); };
 	allItems.push_back(notificationSound);
+
+	SettingItem notificationLed;
+	notificationLed.label = TR("settings.notification_led");
+	notificationLed.description = TR("settings.desc.notification_led");
+	notificationLed.type = SettingItemType::TOGGLE;
+	notificationLed.value = Config::getInstance().isNotificationLedEnabled() ? 1 : 0;
+	notificationLed.min = 0;
+	notificationLed.max = 1;
+	notificationLed.valueFormatter = [](int val) {
+		return (val == 1) ? TR("common.enabled") : TR("common.disabled");
+	};
+	notificationLed.onUpdate = [](int val) {
+		Config::getInstance().setNotificationLedEnabled(val == 1);
+		if (val == 1) {
+			Core::SleepManager::getInstance().triggerNotificationLed(true);
+		} else {
+			Core::SleepManager::getInstance().clearNotificationLed();
+		}
+	};
+	allItems.push_back(notificationLed);
+
+	SettingItem ledColor;
+	ledColor.label = TR("settings.notification_led_color");
+	ledColor.description = TR("settings.desc.notification_led_color");
+	ledColor.type = SettingItemType::STEPPER;
+	ledColor.value = Config::getInstance().getNotificationLedColor();
+	ledColor.min = 0;
+	ledColor.max = 4;
+	ledColor.valueFormatter = [](int val) {
+		switch (val) {
+		case 1: return TR("settings.led_color.blurple");
+		case 2: return TR("settings.led_color.amber");
+		case 3: return TR("settings.led_color.pink");
+		case 4: return TR("settings.led_color.cyan");
+		default: return TR("settings.led_color.streetpass");
+		}
+	};
+	ledColor.onUpdate = [](int val) {
+		Config::getInstance().setNotificationLedColor(val);
+		Core::SleepManager::getInstance().triggerNotificationLed(true);
+	};
+	allItems.push_back(ledColor);
+
+	SettingItem lidStandby;
+	lidStandby.label = TR("settings.lid_standby");
+	lidStandby.description = TR("settings.desc.lid_standby");
+	lidStandby.type = SettingItemType::TOGGLE;
+	lidStandby.value = Config::getInstance().isLidStandbyEnabled() ? 1 : 0;
+	lidStandby.min = 0;
+	lidStandby.max = 1;
+	lidStandby.valueFormatter = [](int val) {
+		return (val == 1) ? TR("common.enabled") : TR("common.disabled");
+	};
+	lidStandby.onUpdate = [](int val) {
+		Config::getInstance().setLidStandbyEnabled(val == 1);
+		Core::SleepManager::getInstance().applySettings();
+	};
+	allItems.push_back(lidStandby);
+
+	static constexpr int STANDBY_PRESETS[6] = {15, 30, 60, 120, 240, 0};
+	int curMins = Config::getInstance().getLidStandbyMinutes();
+	int curPresetIdx = 1; // default 30 min
+	for (int i = 0; i < 6; ++i) {
+		if (STANDBY_PRESETS[i] == curMins) {
+			curPresetIdx = i;
+			break;
+		}
+	}
+	SettingItem standbyTimeout;
+	standbyTimeout.label = TR("settings.lid_standby_timeout");
+	standbyTimeout.description = TR("settings.desc.lid_standby_timeout");
+	standbyTimeout.type = SettingItemType::STEPPER;
+	standbyTimeout.value = curPresetIdx;
+	standbyTimeout.min = 0;
+	standbyTimeout.max = 5;
+	standbyTimeout.valueFormatter = [](int val) {
+		switch (val) {
+		case 0: return TR("settings.standby_time.15m");
+		case 1: return TR("settings.standby_time.30m");
+		case 2: return TR("settings.standby_time.1h");
+		case 3: return TR("settings.standby_time.2h");
+		case 4: return TR("settings.standby_time.4h");
+		default: return TR("settings.standby_time.unlimited");
+		}
+	};
+	standbyTimeout.onUpdate = [](int val) {
+		int idx = std::clamp(val, 0, 5);
+		Config::getInstance().setLidStandbyMinutes(STANDBY_PRESETS[idx]);
+	};
+	allItems.push_back(standbyTimeout);
 
 	// DEVELOPER
 	SettingItem devSection;
