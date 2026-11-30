@@ -126,6 +126,8 @@ class Config {
 	void setGifAutoplayEnabled(bool enabled);
 	bool isMediaPlaybackEnabled() const { return mediaPlayback; }
 	void setMediaPlaybackEnabled(bool enabled);
+	bool isAutoCheckUpdatesEnabled() const { return autoCheckUpdates; }
+	void setAutoCheckUpdatesEnabled(bool enabled);
 
 	bool isShowAvatarsEnabled() const { return showAvatars; }
 	void setShowAvatarsEnabled(bool enabled);
@@ -178,6 +180,7 @@ class Config {
 	bool wideTop = false;
 	bool gifAutoplay = true;
 	bool mediaPlayback = true;
+	bool autoCheckUpdates = true;
 
 	int micVolume;
 	std::unordered_map<std::string, int> userVolumes;

@@ -2,6 +2,7 @@
 #include "ui/settings_screen.h"
 #include "core/config.h"
 #include "core/i18n.h"
+#include "core/updater.h"
 #include "log.h"
 #include "ui/screen_manager.h"
 #include "utils/message_utils.h"
@@ -117,6 +118,27 @@ void SettingsScreen::onEnter() {
 	};
 	timezone.onUpdate = [](int val) { Config::getInstance().setTimezoneOffset(val); };
 	allItems.push_back(timezone);
+
+	SettingItem autoUpdate;
+	autoUpdate.label = TR("settings.auto_check_updates");
+	autoUpdate.description = TR("settings.desc.auto_check_updates");
+	autoUpdate.type = SettingItemType::TOGGLE;
+	autoUpdate.value = Config::getInstance().isAutoCheckUpdatesEnabled() ? 1 : 0;
+	autoUpdate.min = 0;
+	autoUpdate.max = 1;
+	autoUpdate.valueFormatter = [](int val) { return TR(val ? "common.enabled" : "common.disabled"); };
+	autoUpdate.onUpdate = [](int val) { Config::getInstance().setAutoCheckUpdatesEnabled(val != 0); };
+	allItems.push_back(autoUpdate);
+
+	SettingItem checkUpdates;
+	checkUpdates.label = TR("settings.check_updates");
+	checkUpdates.description = TR("settings.desc.check_updates");
+	checkUpdates.type = SettingItemType::ACTION;
+	checkUpdates.action = []() {
+		Core::Updater::getInstance().checkForUpdates(false);
+		ScreenManager::getInstance().pushScreen(ScreenType::ABOUT);
+	};
+	allItems.push_back(checkUpdates);
 
 	// APPEARANCE
 	allItems.push_back({TR("settings.section.appearance"), "", SettingItemType::SECTION_HEADER});

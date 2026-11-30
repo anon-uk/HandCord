@@ -1,4 +1,5 @@
 #include "core/config.h"
+#include "core/updater.h"
 #include "discord/discord_client.h"
 #include "discord/voice_client.h"
 #include "log.h"
@@ -103,6 +104,9 @@ int main(int argc, char **argv) {
 	}
 
 	Config::getInstance().load();
+	if (argc > 0 && argv && argv[0]) {
+		Core::Updater::getInstance().setExecutablePath(argv[0]);
+	}
 	if (Utils::System::isNew3DS()) {
 		Network::NetworkManager::getInstance().init(3, 2);
 	} else {
@@ -119,6 +123,9 @@ int main(int argc, char **argv) {
 	UI::ImageManager::getInstance().init();
 	Discord::DiscordClient::getInstance().init();
 	UI::ScreenManager::getInstance().init();
+	if (Config::getInstance().isAutoCheckUpdatesEnabled()) {
+		Core::Updater::getInstance().checkForUpdates(true);
+	}
 
 	while (aptMainLoop()) {
 		hidScanInput();

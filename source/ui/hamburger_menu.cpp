@@ -2,6 +2,7 @@
 #include "core/config.h"
 #include "core/i18n.h"
 #include "core/log.h"
+#include "core/updater.h"
 #include "discord/avatar_cache.h"
 #include "discord/discord_client.h"
 #include "ui/image_manager.h"
@@ -944,6 +945,13 @@ void HamburgerMenu::drawMenuItem(int index, float y, float alpha) {
 			drawText(x + MENU_WIDTH - 16.0f - bw + (bw - tw) / 2.0f, y + 5.0f, 0.99f, 0.36f, 0.36f,
 			         ScreenManager::colorWhite(), badge);
 		}
+	} else if (items[index].type == MenuItemType::ABOUT && Core::Updater::getInstance().hasUpdateAvailable()) {
+		std::string badge = TR("updater.badge");
+		float bw = std::max(36.0f, measureText(badge, 0.32f, 0.32f) + 10.0f);
+		drawRoundedRect(x + MENU_WIDTH - 16.0f - bw, y + 3.0f, 0.985f, bw, 17.0f, 8.0f, ScreenManager::colorSuccess());
+		float tw = measureText(badge, 0.32f, 0.32f);
+		drawText(x + MENU_WIDTH - 16.0f - bw + (bw - tw) / 2.0f, y + 5.0f, 0.99f, 0.32f, 0.32f,
+		         ScreenManager::colorWhite(), badge);
 	}
 }
 

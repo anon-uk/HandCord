@@ -293,6 +293,9 @@ void Config::loadSettings() {
 			if (doc.HasMember("media_playback") && doc["media_playback"].IsBool()) {
 				mediaPlayback = doc["media_playback"].GetBool();
 			}
+			if (doc.HasMember("auto_check_updates") && doc["auto_check_updates"].IsBool()) {
+				autoCheckUpdates = doc["auto_check_updates"].GetBool();
+			}
 			if (doc.HasMember("show_avatars") && doc["show_avatars"].IsBool()) {
 				showAvatars = doc["show_avatars"].GetBool();
 			}
@@ -355,6 +358,8 @@ void Config::saveSettings() {
 	writer.Bool(gifAutoplay);
 	writer.Key("media_playback");
 	writer.Bool(mediaPlayback);
+	writer.Key("auto_check_updates");
+	writer.Bool(autoCheckUpdates);
 	writer.Key("show_avatars");
 	writer.Bool(showAvatars);
 	writer.Key("show_server_icons");
@@ -440,6 +445,11 @@ void Config::setGifAutoplayEnabled(bool enabled) {
 
 void Config::setMediaPlaybackEnabled(bool enabled) {
 	mediaPlayback = enabled;
+	saveSettings();
+}
+
+void Config::setAutoCheckUpdatesEnabled(bool enabled) {
+	autoCheckUpdates = enabled;
 	saveSettings();
 }
 

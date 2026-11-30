@@ -20,8 +20,10 @@ struct HttpResponse {
 	std::string error;
 	size_t bodyLimit = 0;
 	size_t received = 0;
+	size_t contentLength = 0;
 	bool limitExceeded = false;
 	const std::function<size_t(const char *, size_t)> *bodyWriter = nullptr;
+	const std::function<void(size_t, size_t)> *progressCallback = nullptr;
 };
 
 struct HttpRequest {
@@ -34,6 +36,7 @@ struct HttpRequest {
 	size_t responseLimit = 0;
 	std::function<size_t(const char *, size_t)> bodyWriter{};
 	std::vector<std::string> attachmentPaths{};
+	std::function<void(size_t, size_t)> progressCallback{};
 
 	bool hasAttachments() const { return !attachmentPath.empty() || !attachmentPaths.empty(); }
 };
