@@ -406,6 +406,7 @@ static const int MENU_CREATE_INVITE = INT_MIN + 10;
 static const int MENU_CREATE_THREAD = INT_MIN + 11;
 static const int MENU_JOIN_SERVER = INT_MIN + 12;
 static const int MENU_LEAVE_SERVER = INT_MIN + 13;
+static const int MENU_CHANGE_NICK = INT_MIN + 14;
 
 static bool opensSubmenu(int tw) { return tw == MENU_OPEN_DURATION || tw == MENU_OPEN_LEVELS; }
 
@@ -458,6 +459,8 @@ void ServerListScreen::buildTopLevelMenu(bool currentlyMuted, bool hasUnread) {
 			muteMenuTimeWindows.push_back(MENU_MARK_READ);
 		}
 		if (!muteMenuIsChannel) {
+			muteMenuOptions.push_back(TR("server.menu.change_nick"));
+			muteMenuTimeWindows.push_back(MENU_CHANGE_NICK);
 			muteMenuOptions.push_back(TR("server.menu.join"));
 			muteMenuTimeWindows.push_back(MENU_JOIN_SERVER);
 			muteMenuOptions.push_back(TR("server.menu.leave"));
@@ -1250,6 +1253,21 @@ void ServerListScreen::update() {
 							    }
 						    });
 					}
+				} else if (tw == MENU_CHANGE_NICK) {
+					isMuteMenuOpen = false;
+					SwkbdState swkbd;
+					char buf[64] = {0};
+					swkbdInit(&swkbd, SWKBD_TYPE_NORMAL, 2, sizeof(buf) - 1);
+					swkbdSetHintText(&swkbd, TR("server.nick_hint").c_str());
+					swkbdSetButton(&swkbd, SWKBD_BUTTON_LEFT, TR("common.cancel").c_str(), false);
+					swkbdSetButton(&swkbd, SWKBD_BUTTON_RIGHT, TR("common.save").c_str(), true);
+					if (swkbdInputText(&swkbd, buf, sizeof(buf)) == SWKBD_BUTTON_RIGHT) {
+						Discord::DiscordClient::getInstance().updateMyServerNickname(
+						    muteMenuTargetId, buf, [](bool ok) {
+							    ScreenManager::getInstance().showToast(
+							        TR(ok ? "server.nick_updated" : "server.nick_failed"));
+						    });
+					}
 				} else if (tw == MENU_LEAVE_SERVER) {
 					isMuteMenuOpen = false;
 					leaveConfirmGuildId = muteMenuTargetId;
@@ -1370,6 +1388,11 @@ void ServerListScreen::update() {
 			}
 		}
 
+		if (kDown & KEY_Y) {
+			sm.getHamburgerMenu().openQuickSwitcher();
+			return;
+		}
+
 		if (kDown & KEY_X) {
 			if (selectedIndex >= 0 && selectedIndex < (int)listItems.size()) {
 				const auto &item = listItems[selectedIndex];
@@ -1455,8 +1478,13 @@ void ServerListScreen::update() {
 
 		if (kDown & KEY_Y) {
 			Discord::VoiceClient &voice = Discord::VoiceClient::getInstance();
-			if (voice.getState() == Discord::VoiceState::ESTABLISHED && !voice.isServerMuted()) {
-				voice.setMuted(!voice.isMuted());
+			if (voice.getState() == Discord::VoiceState::ESTABLISHED) {
+				if (!voice.isServerMuted()) {
+					voice.setMuted(!voice.isMuted());
+				}
+			} else {
+				sm.getHamburgerMenu().openQuickSwitcher();
+				return;
 			}
 		} else if (kDown & KEY_X) {
 			if (selectedChannelIndex >= 0 && selectedChannelIndex < (int)sortedChannels.size()) {
@@ -2068,13 +2096,27 @@ void ServerListScreen::drawListItem(int index, const ListItem &item, float x, fl
 			                        item.hasUnread, isSelected);
 		}
 	} else {
+		UI::ImageManager::ImageInfo animInfo;
 		C3D_Tex *tex = nullptr;
 
 		if (!item.icon.empty()) {
-			tex = Discord::AvatarCache::getInstance().getGuildIcon(item.id, item.icon);
+			animInfo = Discord::AvatarCache::getInstance().getAnimatedGuildIcon(item.id, item.icon);
+			if (!animInfo.tex) {
+				tex = Discord::AvatarCache::getInstance().getGuildIcon(item.id, item.icon);
+			}
 		}
 
-		if (tex) {
+		if (animInfo.tex && animInfo.originalW > 0 && animInfo.originalH > 0) {
+			Tex3DS_SubTexture subtex = {(u16)animInfo.originalW, (u16)animInfo.originalH, 0.0f, 1.0f,
+			                            (float)animInfo.originalW / animInfo.tex->width,
+			                            1.0f - (float)animInfo.originalH / animInfo.tex->height};
+			C2D_Image img = {animInfo.tex, &subtex};
+			C2D_DrawImageAt(img, iconX, iconY, 0.5f, nullptr, iconSize / animInfo.originalW,
+			                iconSize / animInfo.originalH);
+			if (animInfo.animation) {
+				UI::ImageManager::getInstance().markDrawn(animInfo.animation);
+			}
+		} else if (tex) {
 			Tex3DS_SubTexture subtex = {(u16)tex->width, (u16)tex->height, 0.0f, 1.0f, 1.0f, 0.0f};
 			C2D_Image img = {tex, &subtex};
 			float sX = iconSize / tex->width;
@@ -2262,12 +2304,28 @@ void ServerListScreen::renderBottom(C3D_RenderTarget *target) {
 			const Discord::Guild *guild = getGuild(item.id);
 			if (guild) {
 				float headerX = 35.0f;
+				UI::ImageManager::ImageInfo animInfo;
 				C3D_Tex *tex = nullptr;
 				if (!guild->icon.empty()) {
-					tex = Discord::AvatarCache::getInstance().getGuildIcon(guild->id, guild->icon);
+					animInfo = Discord::AvatarCache::getInstance().getAnimatedGuildIcon(guild->id, guild->icon);
+					if (!animInfo.tex) {
+						tex = Discord::AvatarCache::getInstance().getGuildIcon(guild->id, guild->icon);
+					}
 				}
 
-				if (tex) {
+				if (animInfo.tex && animInfo.originalW > 0 && animInfo.originalH > 0) {
+					float iconSize = 18.0f;
+					Tex3DS_SubTexture subtex = {(u16)animInfo.originalW, (u16)animInfo.originalH, 0.0f, 1.0f,
+					                            (float)animInfo.originalW / animInfo.tex->width,
+					                            1.0f - (float)animInfo.originalH / animInfo.tex->height};
+					C2D_Image img = {animInfo.tex, &subtex};
+					C2D_DrawImageAt(img, headerX, 8.0f, 0.5f, nullptr, iconSize / animInfo.originalW,
+					                iconSize / animInfo.originalH);
+					if (animInfo.animation) {
+						UI::ImageManager::getInstance().markDrawn(animInfo.animation);
+					}
+					headerX += iconSize + 6.0f;
+				} else if (tex) {
 					float iconSize = 18.0f;
 					Tex3DS_SubTexture subtex = {(u16)tex->width, (u16)tex->height, 0.0f, 1.0f, 1.0f, 0.0f};
 					C2D_Image img = {tex, &subtex};

@@ -169,6 +169,42 @@ C3D_Tex *AvatarCache::getChannelIcon(const std::string &channelId, const std::st
 	return current;
 }
 
+UI::ImageManager::ImageInfo AvatarCache::getAnimatedAvatar(const std::string &userId, const std::string &avatarHash) {
+	UI::ImageManager::ImageInfo empty;
+	if (!Config::getInstance().isShowAvatarsEnabled() || !Config::getInstance().isGifAutoplayEnabled()) {
+		return empty;
+	}
+	if (userId.empty() || avatarHash.size() < 3 || avatarHash.rfind("a_", 0) != 0) {
+		return empty;
+	}
+	std::string url =
+	    "https://cdn.discordapp.com/avatars/" + userId + "/" + avatarHash + ".gif?size=" + std::to_string(AVATAR_SIZE);
+	auto &im = UI::ImageManager::getInstance();
+	auto info = im.getImageInfo(url);
+	if (!info.tex && !info.failed) {
+		im.prefetch(url, AVATAR_SIZE, AVATAR_SIZE, Network::RequestPriority::BACKGROUND);
+	}
+	return info;
+}
+
+UI::ImageManager::ImageInfo AvatarCache::getAnimatedGuildIcon(const std::string &guildId, const std::string &iconHash) {
+	UI::ImageManager::ImageInfo empty;
+	if (!Config::getInstance().isShowServerIconsEnabled() || !Config::getInstance().isGifAutoplayEnabled()) {
+		return empty;
+	}
+	if (guildId.empty() || iconHash.size() < 3 || iconHash.rfind("a_", 0) != 0) {
+		return empty;
+	}
+	std::string url = "https://cdn.discordapp.com/icons/" + guildId + "/" + iconHash +
+	                  ".gif?size=" + std::to_string(GUILD_ICON_SIZE);
+	auto &im = UI::ImageManager::getInstance();
+	auto info = im.getImageInfo(url);
+	if (!info.tex && !info.failed) {
+		im.prefetch(url, GUILD_ICON_SIZE, GUILD_ICON_SIZE, Network::RequestPriority::BACKGROUND);
+	}
+	return info;
+}
+
 bool AvatarCache::shouldFetchLocked(const std::string &key, const std::string &hash) {
 	auto it = cache.find(key);
 	if (it == cache.end()) {

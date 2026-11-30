@@ -186,7 +186,7 @@ void NetworkManager::startQueued() {
 
 		transfer->easy = easy;
 		transfer->headers = prepareTransfer(easy, transfer->request, transfer->response);
-		if (!transfer->request.attachmentPath.empty()) {
+		if (transfer->request.hasAttachments()) {
 			CURLcode result = prepareAttachment(easy, transfer->request, transfer->mime);
 			if (result != CURLE_OK) {
 				finish(std::move(transfer), result);

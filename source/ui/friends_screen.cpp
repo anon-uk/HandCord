@@ -169,6 +169,42 @@ void FriendsScreen::openDmWith(const Discord::User &user) {
 	});
 }
 
+bool FriendsScreen::isSelectedForGroupDm(const std::string &userId) const {
+	return std::find(groupDmSelected.begin(), groupDmSelected.end(), userId) != groupDmSelected.end();
+}
+
+void FriendsScreen::toggleGroupDmUser(const std::string &userId) {
+	auto it = std::find(groupDmSelected.begin(), groupDmSelected.end(), userId);
+	if (it != groupDmSelected.end()) {
+		groupDmSelected.erase(it);
+	} else if (groupDmSelected.size() < 9) {
+		groupDmSelected.push_back(userId);
+	}
+}
+
+void FriendsScreen::createSelectedGroupDm() {
+	if (groupDmSelected.empty()) {
+		ScreenManager::getInstance().showToast(TR("group_dm.select_friends"));
+		return;
+	}
+	auto ids = groupDmSelected;
+	groupDmMode = false;
+	groupDmSelected.clear();
+	auto token = aliveToken;
+	Discord::DiscordClient::getInstance().createGroupDM(ids, [token](const Discord::Channel &ch, bool ok) {
+		if (!*token || !ok || ch.id.empty()) {
+			ScreenManager::getInstance().showToast(TR("common.error"));
+			return;
+		}
+		ScreenManager::getInstance().showToast(TR("group_dm.created"));
+		auto &client = Discord::DiscordClient::getInstance();
+		client.setSelectedGuildId("DM");
+		client.setSelectedChannelId(ch.id);
+		ScreenManager::getInstance().setSelectedGuildId("DM");
+		ScreenManager::getInstance().pushScreen(ScreenType::MESSAGES);
+	});
+}
+
 void FriendsScreen::openActionMenu() {
 	if (selectedIndex < 0 || selectedIndex >= (int)filtered.size()) {
 		return;
@@ -261,11 +297,16 @@ void FriendsScreen::update() {
 	}
 
 	if (kDown & KEY_B) {
+		if (groupDmMode) {
+			groupDmMode = false;
+			groupDmSelected.clear();
+			return;
+		}
 		ScreenManager::getInstance().returnToPreviousScreen();
 		return;
 	}
 
-	if (kDown & KEY_L) {
+	if (!groupDmMode && (kDown & KEY_L)) {
 		int t = ((int)activeTab + 3) % 4;
 		activeTab = (Tab)t;
 		selectedIndex = 0;
@@ -274,7 +315,7 @@ void FriendsScreen::update() {
 		ensureProfileLoaded();
 		return;
 	}
-	if (kDown & KEY_R) {
+	if (!groupDmMode && (kDown & KEY_R)) {
 		int t = ((int)activeTab + 1) % 4;
 		activeTab = (Tab)t;
 		selectedIndex = 0;
@@ -285,23 +326,45 @@ void FriendsScreen::update() {
 	}
 
 	if (kDown & KEY_Y) {
-		openAddFriendKeyboard();
+		if (groupDmMode) {
+			createSelectedGroupDm();
+		} else {
+			openAddFriendKeyboard();
+		}
 		return;
 	}
 
 	if (kDown & KEY_TOUCH) {
 		touchPosition touch;
 		hidTouchRead(&touch);
-		// Bottom-screen Add Friend button (x: 196..310, y: 6..28)
-		if (touch.px >= 196 && touch.px <= 310 && touch.py >= 4 && touch.py <= 30) {
-			openAddFriendKeyboard();
+		// Bottom-screen New Group DM button (x: 112..204, y: 4..30)
+		if (touch.px >= 112 && touch.px <= 204 && touch.py >= 4 && touch.py <= 30) {
+			groupDmMode = !groupDmMode;
+			groupDmSelected.clear();
+			if (groupDmMode) {
+				activeTab = Tab::ALL;
+				selectedIndex = 0;
+				scrollOffset = 0;
+				rebuildFiltered();
+			}
+			return;
+		}
+		// Bottom-screen Add Friend button (x: 210..312, y: 4..30)
+		if (touch.px >= 210 && touch.px <= 312 && touch.py >= 4 && touch.py <= 30) {
+			if (groupDmMode) {
+				createSelectedGroupDm();
+			} else {
+				openAddFriendKeyboard();
+			}
 			return;
 		}
 		// Bottom-screen primary action button (x: 14..152, y: 198..226)
 		if (touch.px >= 14 && touch.px <= 152 && touch.py >= 198 && touch.py <= 226 &&
 		    selectedIndex >= 0 && selectedIndex < (int)filtered.size()) {
 			const auto &rel = filtered[selectedIndex];
-			if (rel.type == 1) {
+			if (groupDmMode) {
+				toggleGroupDmUser(rel.user.id);
+			} else if (rel.type == 1) {
 				openDmWith(rel.user);
 			} else if (rel.type == 3) {
 				executeAction("accept", rel);
@@ -312,7 +375,11 @@ void FriendsScreen::update() {
 		}
 		// Bottom-screen actions button (x: 162..306, y: 198..226)
 		if (touch.px >= 162 && touch.px <= 306 && touch.py >= 198 && touch.py <= 226 && !filtered.empty()) {
-			openActionMenu();
+			if (groupDmMode) {
+				createSelectedGroupDm();
+			} else {
+				openActionMenu();
+			}
 			return;
 		}
 	}
@@ -347,7 +414,9 @@ void FriendsScreen::update() {
 			ensureProfileLoaded();
 		} else if (kDown & KEY_A) {
 			const auto &rel = filtered[selectedIndex];
-			if (rel.type == 1) {
+			if (groupDmMode) {
+				toggleGroupDmUser(rel.user.id);
+			} else if (rel.type == 1) {
 				openDmWith(rel.user);
 			} else if (rel.type == 3) {
 				executeAction("accept", rel);
@@ -357,7 +426,11 @@ void FriendsScreen::update() {
 				openActionMenu();
 			}
 		} else if (kDown & KEY_X) {
-			openActionMenu();
+			if (groupDmMode) {
+				createSelectedGroupDm();
+			} else {
+				openActionMenu();
+			}
 		}
 	}
 }
@@ -443,6 +516,10 @@ void FriendsScreen::renderTop(C3D_RenderTarget *target) {
 			u32 subCol = sel ? C2D_Color32(230, 230, 240, 255) : ScreenManager::colorTextMuted();
 
 			std::string name = displayNameFor(rel.user);
+			if (groupDmMode) {
+				bool checked = isSelectedForGroupDm(rel.user.id);
+				name = std::string(checked ? "[X] " : "[ ] ") + name;
+			}
 			drawRichText(50.0f, y + 3.0f, 0.5f, 0.45f, 0.45f, mainCol,
 			             getTruncatedRichText(name, 250.0f, 0.45f, 0.45f));
 
@@ -490,13 +567,21 @@ void FriendsScreen::renderBottom(C3D_RenderTarget *target) {
 
 	std::lock_guard<std::mutex> lock(dataMutex);
 
-	// Top bar with Add Friend button
+	// Top bar with New Group DM + Add Friend buttons
 	C2D_DrawRectSolid(0, 0, 0.5f, 320.0f, 34.0f, ScreenManager::colorBackground());
-	drawText(34.0f, 9.0f, 0.55f, 0.48f, 0.48f, ScreenManager::colorText(), TR("friends.title"));
-	drawRoundedRect(198.0f, 5.0f, 0.55f, 112.0f, 24.0f, 6.0f, ScreenManager::colorSuccess());
-	std::string addLabel = "+ " + TR("friends.add");
-	float addW = measureText(addLabel, 0.38f, 0.38f);
-	drawText(198.0f + (112.0f - addW) / 2.0f, 10.0f, 0.58f, 0.38f, 0.38f, ScreenManager::colorWhite(), addLabel);
+	drawText(34.0f, 9.0f, 0.55f, 0.44f, 0.44f, ScreenManager::colorText(), TR("friends.title"));
+
+	drawRoundedRect(112.0f, 5.0f, 0.55f, 92.0f, 24.0f, 6.0f,
+	                groupDmMode ? ScreenManager::colorError() : ScreenManager::colorAccent());
+	std::string grpLabel = groupDmMode ? TR("common.cancel") : ("+ " + TR("group_dm.new_short"));
+	float grpW = measureText(grpLabel, 0.36f, 0.36f);
+	drawText(112.0f + (92.0f - grpW) / 2.0f, 10.0f, 0.58f, 0.36f, 0.36f, ScreenManager::colorWhite(), grpLabel);
+
+	drawRoundedRect(210.0f, 5.0f, 0.55f, 102.0f, 24.0f, 6.0f, ScreenManager::colorSuccess());
+	std::string addLabel = groupDmMode ? (TR("group_dm.create") + " (" + std::to_string(groupDmSelected.size()) + ")")
+	                                   : ("+ " + TR("friends.add"));
+	float addW = measureText(addLabel, 0.36f, 0.36f);
+	drawText(210.0f + (102.0f - addW) / 2.0f, 10.0f, 0.58f, 0.36f, 0.36f, ScreenManager::colorWhite(), addLabel);
 	C2D_DrawRectSolid(0, 33.0f, 0.51f, 320.0f, 1.0f, ScreenManager::colorHeaderBorder());
 
 	if (selectedIndex >= 0 && selectedIndex < (int)filtered.size()) {
@@ -552,7 +637,8 @@ void FriendsScreen::renderBottom(C3D_RenderTarget *target) {
 
 		// Action buttons
 		std::string primaryLabel =
-		    rel.type == 1 ? ("\uE000 " + TR("friends.message"))
+		    groupDmMode ? ("\uE000 " + TR("group_dm.toggle"))
+		    : rel.type == 1 ? ("\uE000 " + TR("friends.message"))
 		    : rel.type == 3 ? ("\uE000 " + TR("friends.accept"))
 		    : rel.type == 2 ? ("\uE000 " + TR("friends.unblock"))
 		                    : ("\uE000 " + TR("common.menu"));
@@ -560,10 +646,14 @@ void FriendsScreen::renderBottom(C3D_RenderTarget *target) {
 		float pw = measureText(primaryLabel, 0.40f, 0.40f);
 		drawText(14.0f + (138.0f - pw) / 2.0f, 204.0f, 0.55f, 0.40f, 0.40f, ScreenManager::colorWhite(), primaryLabel);
 
-		std::string menuLabel = "\uE002 " + TR("common.menu");
-		drawRoundedRect(162.0f, 198.0f, 0.5f, 144.0f, 26.0f, 6.0f, ScreenManager::colorBackgroundLight());
+		std::string menuLabel =
+		    groupDmMode ? ("\uE003 " + TR("group_dm.create") + " (" + std::to_string(groupDmSelected.size()) + ")")
+		                : ("\uE002 " + TR("common.menu"));
+		drawRoundedRect(162.0f, 198.0f, 0.5f, 144.0f, 26.0f, 6.0f,
+		                groupDmMode ? ScreenManager::colorSuccess() : ScreenManager::colorBackgroundLight());
 		float mw = measureText(menuLabel, 0.40f, 0.40f);
-		drawText(162.0f + (144.0f - mw) / 2.0f, 204.0f, 0.55f, 0.40f, 0.40f, ScreenManager::colorText(), menuLabel);
+		drawText(162.0f + (144.0f - mw) / 2.0f, 204.0f, 0.55f, 0.40f, 0.40f,
+		         groupDmMode ? ScreenManager::colorWhite() : ScreenManager::colorText(), menuLabel);
 	} else {
 		drawCenteredText(110.0f, 0.5f, 0.42f, 0.42f, ScreenManager::colorTextMuted(),
 		                 "\uE003: " + TR("friends.add") + "   \uE001: " + TR("common.back"), 320.0f);

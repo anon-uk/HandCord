@@ -1,6 +1,7 @@
 #ifndef AVATAR_CACHE_H
 #define AVATAR_CACHE_H
 
+#include "ui/image_manager.h"
 #include "utils/image_utils.h"
 #include <citro2d.h>
 #include <map>
@@ -32,6 +33,9 @@ class AvatarCache {
 	C3D_Tex *getAvatar(const std::string &userId, const std::string &avatarHash, const std::string &discriminator);
 	C3D_Tex *getGuildIcon(const std::string &guildId, const std::string &iconHash);
 	C3D_Tex *getChannelIcon(const std::string &channelId, const std::string &iconHash);
+
+	UI::ImageManager::ImageInfo getAnimatedAvatar(const std::string &userId, const std::string &avatarHash);
+	UI::ImageManager::ImageInfo getAnimatedGuildIcon(const std::string &guildId, const std::string &iconHash);
 
 	size_t getCacheCount();
 

@@ -143,6 +143,18 @@ class Config {
 	int getUserVolume(const std::string &userId) const;
 	void setUserVolume(const std::string &userId, int volumePercent);
 
+	struct FavoriteGif {
+		std::string title;
+		std::string url;
+		std::string previewUrl;
+	};
+
+	void loadFavoriteGifs();
+	void saveFavoriteGifs();
+	std::vector<FavoriteGif> getFavoriteGifs() const;
+	bool isFavoriteGif(const std::string &url) const;
+	bool toggleFavoriteGif(const std::string &title, const std::string &url, const std::string &previewUrl);
+
 	void loadTheme();
 
 	std::vector<std::string> getAvailableThemes();
@@ -169,6 +181,7 @@ class Config {
 
 	int micVolume;
 	std::unordered_map<std::string, int> userVolumes;
+	std::vector<FavoriteGif> favoriteGifs;
 
 	bool customThemeEnabled;
 	std::string selectedThemeName;

@@ -12,6 +12,7 @@
 #include "ui/voice_popup.h"
 #include "ui/markdown_renderer.h"
 #include "ui/screen_manager.h"
+#include "utils/base64_utils.h"
 #include "utils/message_utils.h"
 #include "utils/gif_decoder.h"
 #include "utils/media_links.h"
@@ -118,6 +119,8 @@ float bottomButtonY() {
 bool pollEnded(const Discord::Poll &poll);
 
 static std::unordered_map<std::string, std::string> channelDrafts;
+static std::set<std::string> nsfwAcceptedChannels;
+static std::unordered_map<std::string, uint64_t> channelLastSentAtMs;
 
 constexpr float BLOCK_GAP = 4.0f;
 constexpr float BLOCK_WIDTH = 400.0f - 42.0f - 10.0f;
@@ -219,6 +222,9 @@ bool playableAttachment(const Discord::Attachment &attachment) {
 
 float attachmentHeight(const Discord::Attachment &attach, float maxWidth) {
 	if (!isImageAttachment(attach)) {
+		if (attach.durationSecs > 0.0 || !attach.waveform.empty()) {
+			return 36.0f;
+		}
 		return !attach.spoiler && Config::getInstance().isMediaPlaybackEnabled() && playableAttachment(attach)
 		           ? 26.0f : 12.0f;
 	}
@@ -417,6 +423,9 @@ MessageScreen::MessageScreen(const std::string &channelId, const std::string &ch
 
 MessageScreen::~MessageScreen() {
 	*aliveToken = false;
+	stopVoiceRecording(false);
+	cameraCapture.reset();
+	imageViewer.reset();
 	std::lock_guard<std::recursive_mutex> clientLock(Discord::DiscordClient::getInstance().getMutex());
 	std::lock_guard<std::recursive_mutex> lock(messageMutex);
 	Discord::DiscordClient::getInstance().setMessageCallback(nullptr);
@@ -443,6 +452,9 @@ void MessageScreen::onEnter() {
 	Discord::Channel channel = client.getChannel(channelId);
 	this->channelType = channel.type;
 	this->channelTopic = channel.topic;
+	this->channelSlowmodeSeconds = channel.rateLimitPerUser;
+	this->nsfwGateActive = channel.nsfw && nsfwAcceptedChannels.count(channelId) == 0;
+	this->viewingOldHistory = false;
 	this->guildId = client.getGuildIdFromChannel(channelId);
 	const Discord::Guild *guildInfo = client.getGuildPtr(guildId);
 	this->rulesChannelId = guildInfo ? guildInfo->rules_channel_id : "";
@@ -637,6 +649,15 @@ bool MessageScreen::isAnimating() const {
 	if (mediaPlayer) {
 		return true;
 	}
+	if (imageViewer && imageViewer->isAnimating()) {
+		return true;
+	}
+	if (cameraCapture && cameraCapture->isAnimating()) {
+		return true;
+	}
+	if (voiceRecording || slowmodeRemainingSeconds() > 0) {
+		return true;
+	}
 	if (bottomMode == BottomScreenMode::EMOJI_PICKER && emojiPicker && emojiPicker->isAnimating()) {
 		return true;
 	}
@@ -647,7 +668,8 @@ bool MessageScreen::isAnimating() const {
 }
 
 bool MessageScreen::hidesMenu() const {
-	return mediaPlayer || bottomMode == BottomScreenMode::EMOJI_PICKER || mediaMode != MediaMode::CLOSED;
+	return mediaPlayer || imageViewer || cameraCapture || nsfwGateActive ||
+	       bottomMode == BottomScreenMode::EMOJI_PICKER || mediaMode != MediaMode::CLOSED;
 }
 
 void MessageScreen::flushMemberFetches() {
@@ -703,6 +725,31 @@ void MessageScreen::update() {
 	u32 kUp = hidKeysUp();
 
 	finishUpload();
+	if (imageViewer) {
+		circlePosition cpad;
+		hidCircleRead(&cpad);
+		updateLock.unlock();
+		if (!imageViewer->update(kDown, kHeld, cpad)) {
+			imageViewer.reset();
+		}
+		return;
+	}
+	if (cameraCapture) {
+		updateLock.unlock();
+		if (!cameraCapture->update(kDown)) {
+			cameraCapture.reset();
+		}
+		return;
+	}
+	if (nsfwGateActive) {
+		if (kDown & KEY_A) {
+			nsfwAcceptedChannels.insert(channelId);
+			nsfwGateActive = false;
+		} else if (kDown & KEY_B) {
+			ScreenManager::getInstance().returnToPreviousScreen();
+		}
+		return;
+	}
 	if (mediaPlayer) {
 		updateLock.unlock();
 		if (!mediaPlayer->update(kDown)) {
@@ -1019,6 +1066,60 @@ void MessageScreen::update() {
 				if (selectedIndex >= 0 && selectedIndex < (int)messages.size()) {
 					openUserProfile(messages[selectedIndex].author);
 				}
+			} else if (action == "ViewImage") {
+				if (selectedIndex >= 0 && selectedIndex < (int)messages.size()) {
+					openFirstImageInViewer(messages[selectedIndex]);
+				}
+			} else if (action == "SaveAttachment") {
+				if (selectedIndex >= 0 && selectedIndex < (int)messages.size()) {
+					saveFirstAttachmentToSd(messages[selectedIndex]);
+				}
+			} else if (action == "ViewReactions") {
+				if (selectedIndex >= 0 && selectedIndex < (int)messages.size()) {
+					openReactionsViewer(messages[selectedIndex]);
+				}
+			} else if (action == "QuoteMessage") {
+				if (selectedIndex >= 0 && selectedIndex < (int)messages.size()) {
+					std::string q = messages[selectedIndex].content;
+					for (char &c : q) {
+						if (c == '\n' || c == '\r') {
+							c = ' ';
+						}
+					}
+					if (q.size() > 180) {
+						q = q.substr(0, 180) + "...";
+					}
+					channelDrafts[channelId] = "> " + q + "\n" + channelDrafts[channelId];
+					updateLock.unlock();
+					openKeyboard();
+					updateLock.lock();
+				}
+			} else if (action == "CopyToDraft") {
+				if (selectedIndex >= 0 && selectedIndex < (int)messages.size()) {
+					std::string c = messages[selectedIndex].content;
+					if (!c.empty()) {
+						channelDrafts[channelId] += c;
+					}
+					updateLock.unlock();
+					openKeyboard();
+					updateLock.lock();
+				}
+			} else if (action == "JoinInvite") {
+				if (selectedIndex >= 0 && selectedIndex < (int)messages.size()) {
+					std::string code = extractInviteCodeFromContent(messages[selectedIndex].content);
+					if (!code.empty()) {
+						Discord::DiscordClient::getInstance().acceptInvite(
+						    code, [](const Discord::InviteInfo &info, bool ok) {
+							    if (ok) {
+								    ScreenManager::getInstance().showToast(
+								        info.guildName.empty() ? TR("server.joined")
+								                               : (TR("server.joined") + " " + info.guildName));
+							    } else {
+								    ScreenManager::getInstance().showToast(TR("server.join_failed"));
+							    }
+						    });
+					}
+				}
 			} else if (action == "Edit") {
 				if (selectedIndex >= 0 && selectedIndex < (int)messages.size()) {
 					std::string editId = messages[selectedIndex].id;
@@ -1270,7 +1371,7 @@ void MessageScreen::update() {
 					pollMode = true;
 					pollAnswerIndex = 0;
 					return;
-				} else if (enterComponentMode() || openMessageMedia(msg)) {
+				} else if (enterComponentMode() || openMessageMedia(msg) || openFirstImageInViewer(msg)) {
 					return;
 				} else {
 					if (!selectedIsEphemeral()) {
@@ -1278,6 +1379,18 @@ void MessageScreen::update() {
 					}
 					return;
 				}
+			}
+		}
+
+		if ((kDown & KEY_R) && !isForumView && !messages.empty()) {
+			const float maxScroll = std::max(0.0f, totalContentHeight - 240.0f);
+			if (viewingOldHistory) {
+				jumpToPresent();
+				return;
+			} else if (currentScrollY < maxScroll - 80.0f) {
+				selectedIndex = (int)messages.size() - 1;
+				scrollToBottom();
+				return;
 			}
 		}
 
@@ -1389,6 +1502,10 @@ float MessageScreen::calculateMessageHeight(const Discord::Message &msg, bool sh
 			for (const auto &attach : msg.attachments) {
 				totalH += attachmentHeight(attach, maxWidth - 42.0f - 10.0f);
 			}
+		}
+
+		if (!extractInviteCodeFromContent(msg.content).empty()) {
+			totalH += 42.0f;
 		}
 
 		totalH += msg.stickers.size() * (STICKER_SIZE + 4.0f);
@@ -1761,9 +1878,21 @@ float MessageScreen::drawAuthorHeader(const Discord::Message &msg, float x, floa
 	float avatarX = 10.0f;
 	float avatarSize = 28.0f;
 
+	UI::ImageManager::ImageInfo animAvatar =
+	    Discord::AvatarCache::getInstance().getAnimatedAvatar(msg.author.id, msg.author.avatar);
 	C3D_Tex *avatarTex =
-	    Discord::AvatarCache::getInstance().getAvatar(msg.author.id, msg.author.avatar, msg.author.discriminator);
-	if (avatarTex) {
+	    animAvatar.tex ? nullptr
+	                   : Discord::AvatarCache::getInstance().getAvatar(msg.author.id, msg.author.avatar,
+	                                                                   msg.author.discriminator);
+	if (animAvatar.tex && animAvatar.originalW > 0 && animAvatar.originalH > 0) {
+		Tex3DS_SubTexture subtex = {(u16)animAvatar.originalW, (u16)animAvatar.originalH, 0.0f, 1.0f,
+		                            (float)animAvatar.originalW / animAvatar.tex->width,
+		                            1.0f - (float)animAvatar.originalH / animAvatar.tex->height};
+		C2D_Image img = {animAvatar.tex, &subtex};
+		C2D_DrawImageAt(img, avatarX, y, 0.5f, nullptr, avatarSize / animAvatar.originalW,
+		                avatarSize / animAvatar.originalH);
+		markDrawnIfVisible(animAvatar, y, avatarSize);
+	} else if (avatarTex) {
 		Tex3DS_SubTexture subtex = {(u16)avatarTex->width, (u16)avatarTex->height, 0.0f, 1.0f, 1.0f, 0.0f};
 		C2D_Image img = {avatarTex, &subtex};
 		C2D_DrawImageAt(img, avatarX, y, 0.5f, nullptr, avatarSize / avatarTex->width, avatarSize / avatarTex->height);
@@ -1854,6 +1983,9 @@ float MessageScreen::drawAttachment(const Discord::Attachment &attach, float x, 
 	const bool hidden = attach.spoiler && !revealed;
 
 	if (!isImageAttachment(attach)) {
+		if (!hidden && (attach.durationSecs > 0.0 || !attach.waveform.empty())) {
+			return drawVoiceMessageCard(attach, x, y, maxWidth);
+		}
 		const std::string name = hidden ? TR("message.spoiler") : attach.filename;
 		const bool canPlay = !hidden && Config::getInstance().isMediaPlaybackEnabled() && playableAttachment(attach);
 		if (canPlay && !attach.spoiler) {
@@ -3153,6 +3285,10 @@ float MessageScreen::drawMessage(const Discord::Message &msg, float y, float max
 
 	float attachmentMaxWidth = 400.0f - textOffsetX - 10.0f;
 	contentY = drawAttachments(msg, textOffsetX, contentY, attachmentMaxWidth);
+	std::string invCode = extractInviteCodeFromContent(msg.content);
+	if (!invCode.empty()) {
+		contentY = drawInviteCard(invCode, textOffsetX, contentY, attachmentMaxWidth);
+	}
 	contentY = drawStickers(msg, textOffsetX, contentY, attachmentMaxWidth);
 
 	if (!msg.blocks.empty()) {
@@ -3188,6 +3324,23 @@ void MessageScreen::renderTop(C3D_RenderTarget *target) {
 	C2D_TargetClear(target, ScreenManager::colorBackground());
 	C2D_SceneBegin(target);
 
+	if (imageViewer) {
+		imageViewer->renderTop();
+		return;
+	}
+	if (cameraCapture) {
+		cameraCapture->renderTop();
+		return;
+	}
+	if (nsfwGateActive) {
+		drawPopupBackground(30.0f, 44.0f, 340.0f, 152.0f, 0.7f);
+		drawCenteredText(62.0f, 0.75f, 0.56f, 0.56f, ScreenManager::colorError(), TR("nsfw.title"), 400.0f);
+		drawCenteredText(94.0f, 0.75f, 0.42f, 0.42f, ScreenManager::colorText(), TR("nsfw.warning"), 400.0f);
+		drawCenteredText(118.0f, 0.75f, 0.38f, 0.38f, ScreenManager::colorTextMuted(), TR("nsfw.confirm_hint"), 400.0f);
+		drawCenteredText(162.0f, 0.75f, 0.44f, 0.44f, ScreenManager::colorAccent(),
+		                 "\uE000: " + TR("nsfw.continue") + "    \uE001: " + TR("common.back"), 400.0f);
+		return;
+	}
 	if (mediaPlayer) {
 		mediaPlayer->renderTop();
 		return;
@@ -3356,6 +3509,14 @@ void MessageScreen::renderTop(C3D_RenderTarget *target) {
 			text = Core::I18n::format(TR("message.new_indicator_count"), std::to_string(newMessageCount));
 		}
 		drawCenteredRichText(indicatorY + 5.0f, 0.66f, 0.4f, 0.4f, ScreenManager::colorWhite(), text, 400.0f);
+	} else if (!isForumView && !messages.empty() &&
+	           (viewingOldHistory || currentScrollY < std::max(0.0f, totalContentHeight - 240.0f) - 180.0f)) {
+		std::string jumpLabel = "\uE005 " + TR("message.jump_present");
+		float pw = measureText(jumpLabel, 0.36f, 0.36f) + 18.0f;
+		float px = 392.0f - pw;
+		float py = 212.0f;
+		drawRoundedRect(px, py, 0.65f, pw, 20.0f, 10.0f, ScreenManager::colorAccent());
+		drawText(px + 9.0f, py + 4.0f, 0.66f, 0.36f, 0.36f, ScreenManager::colorWhite(), jumpLabel);
 	}
 
 	if (isMenuOpen) {
@@ -3371,6 +3532,19 @@ void MessageScreen::renderTop(C3D_RenderTarget *target) {
 void MessageScreen::renderBottom(C3D_RenderTarget *target) {
 	C2D_DrawRectSolid(0, 0, 0.0f, 320, 240, ScreenManager::colorBackgroundDark());
 
+	if (imageViewer) {
+		imageViewer->renderBottom();
+		return;
+	}
+	if (cameraCapture) {
+		cameraCapture->renderBottom();
+		return;
+	}
+	if (nsfwGateActive) {
+		drawCenteredText(104.0f, 0.5f, 0.44f, 0.44f, ScreenManager::colorTextMuted(),
+		                 "\uE000: " + TR("nsfw.continue") + "   \uE001: " + TR("common.back"), 320.0f);
+		return;
+	}
 	if (mediaPlayer) {
 		mediaPlayer->renderBottom();
 		return;
@@ -3536,6 +3710,12 @@ void MessageScreen::renderBottom(C3D_RenderTarget *target) {
 		drawText(10.0f, BOTTOM_SCREEN_HEIGHT - 37.0f, 0.5f, 0.4f, 0.4f, ScreenManager::colorSelection(), typingText);
 	}
 
+	int slowRem = slowmodeRemainingSeconds();
+	if (slowRem > 0) {
+		std::string slowStr = Core::I18n::format(TR("slowmode.remaining"), std::to_string(slowRem));
+		drawText(10.0f, BOTTOM_SCREEN_HEIGHT - 52.0f, 0.55f, 0.38f, 0.38f, ScreenManager::colorError(), slowStr);
+	}
+
 	const float SCREEN_HEIGHT = 240.0f;
 	float maxScroll = std::max(0.0f, totalContentHeight - SCREEN_HEIGHT);
 
@@ -3625,6 +3805,9 @@ void MessageScreen::openComposer() {
 		mediaItems.push_back({TR("media.gifs"), "gifs", {}});
 		mediaItems.push_back({TR("expression.picker"), "emoji", {}});
 		mediaItems.push_back({TR("media.attach"), "files", {}});
+		mediaItems.push_back({TR("camera.menu_item"), "camera", {}});
+		mediaItems.push_back({TR("voice_msg.menu_item"), "voice_msg", {}});
+		mediaItems.push_back({TR("slash.menu_item"), "slash", {}});
 		mediaItems.push_back({TR("media.mention"), "mention", {}});
 		if (!guildId.empty() && guildId != "DM") {
 			mediaItems.push_back({TR("media.channel_link"), "channel_link", {}});
@@ -3640,8 +3823,15 @@ void MessageScreen::openChannelTools() {
 	mediaTapIndex = -1;
 	mediaStatus.clear();
 	mediaItems.clear();
+	auto &client = Discord::DiscordClient::getInstance();
+	mediaItems.push_back({TR("message.jump_present"), "jump_present", {}});
 	mediaItems.push_back({TR("channel.menu.pins"), "pins", {}});
 	mediaItems.push_back({TR("channel.menu.search"), "search", {}});
+	if (channelType == 3) {
+		mediaItems.push_back({TR("group_dm.members"), "group_members", {}});
+		mediaItems.push_back({TR("group_dm.add_member"), "group_add", {}});
+		mediaItems.push_back({TR("group_dm.rename"), "group_rename", {}});
+	}
 	if (!guildId.empty() && guildId != "DM") {
 		mediaItems.push_back({TR("channel.menu.members"), "members", {}});
 		if (channelType == 0 || channelType == 5) {
@@ -3649,6 +3839,10 @@ void MessageScreen::openChannelTools() {
 			mediaItems.push_back({TR("channel.menu.create_thread"), "create_thread", {}});
 		}
 		mediaItems.push_back({TR("channel.menu.invite"), "invite", {}});
+		mediaItems.push_back({TR("server.menu.change_nick"), "change_nick", {}});
+		if (client.hasChannelPermission(channelId, Discord::Permissions::MANAGE_CHANNELS)) {
+			mediaItems.push_back({TR("channel.menu.edit_topic"), "edit_topic", {}});
+		}
 	}
 }
 
@@ -3690,6 +3884,7 @@ void MessageScreen::jumpToMessage(const std::string &targetChannelId, const std:
 			    return;
 		    }
 		    if (!fetched.empty()) {
+			    viewingOldHistory = true;
 			    replaceHistory(fetched);
 			    rebuildLayoutCache();
 			    for (size_t i = 0; i < messages.size(); i++) {
@@ -3940,6 +4135,20 @@ void MessageScreen::openUserProfile(const Discord::User &user) {
 		} else {
 			mediaItems.push_back({TR("friends.block"), "block", {}, false});
 		}
+		if (!profileTargetGuildId.empty()) {
+			if (client.hasGuildPermission(profileTargetGuildId, Discord::Permissions::MANAGE_ROLES)) {
+				mediaItems.push_back({TR("mod.manage_roles"), "manage_roles", {}, false});
+			}
+			if (client.hasGuildPermission(profileTargetGuildId, Discord::Permissions::MODERATE_MEMBERS)) {
+				mediaItems.push_back({TR("mod.timeout_10m"), "timeout_10m", {}, false});
+			}
+			if (client.hasGuildPermission(profileTargetGuildId, Discord::Permissions::KICK_MEMBERS)) {
+				mediaItems.push_back({TR("mod.kick"), "kick", {}, false});
+			}
+			if (client.hasGuildPermission(profileTargetGuildId, Discord::Permissions::BAN_MEMBERS)) {
+				mediaItems.push_back({TR("mod.ban"), "ban", {}, false});
+			}
+		}
 	}
 	auto token = aliveToken;
 	client.fetchFullUserProfile(user.id, profileTargetGuildId,
@@ -4096,19 +4305,65 @@ void MessageScreen::browseFiles(const std::string &directory) {
 }
 
 void MessageScreen::updateMedia(u32 kDown, u32 kHeld, std::unique_lock<std::recursive_mutex> &lock) {
+	if (mediaMode == MediaMode::VOICE_RECORD) {
+		updateVoiceRecorder();
+		if (kDown & KEY_B) {
+			stopVoiceRecording(false);
+			openComposer();
+			return;
+		}
+		if (kDown & KEY_A) {
+			if (voiceRecording) {
+				stopVoiceRecording(true);
+			} else {
+				voiceRecordedReady = false;
+				voiceRecordOgg.clear();
+				voiceRecordPeaks.clear();
+				voiceRecordDuration = 0.0;
+				voiceRecorder = std::make_unique<Discord::VoiceCapture>();
+				if (voiceRecorder->start()) {
+					voiceOggWriter = std::make_unique<Utils::OggOpus::Writer>(16000, 1);
+					voiceRecording = true;
+					voiceRecordStartMs = osGetTime();
+					mediaStatus = TR("voice_msg.recording");
+				} else {
+					voiceRecorder.reset();
+					mediaStatus = TR("voice_msg.mic_error");
+					ScreenManager::getInstance().showToast(TR("voice_msg.mic_error"));
+				}
+			}
+			Utils::requestRedraw();
+			return;
+		}
+		if (kDown & KEY_Y) {
+			if (voiceRecording) {
+				stopVoiceRecording(true);
+			}
+			if (voiceRecordedReady && !voiceRecordOgg.empty()) {
+				sendRecordedVoiceMessage();
+			}
+			return;
+		}
+		return;
+	}
+
 	if (kDown & KEY_B) {
 		mediaResults.reset();
 		if (mediaMode == MediaMode::MENU || mediaMode == MediaMode::PLAYBACK ||
 		    mediaMode == MediaMode::EXPRESSION_GUILDS || mediaMode == MediaMode::FORWARD ||
-		    mediaMode == MediaMode::PROFILE) {
+		    mediaMode == MediaMode::PROFILE || mediaMode == MediaMode::REACTIONS) {
 			mediaMode = MediaMode::CLOSED;
 			mediaItems.clear();
-		} else if (mediaMode == MediaMode::PINS || mediaMode == MediaMode::SEARCH || mediaMode == MediaMode::MEMBERS) {
+		} else if (mediaMode == MediaMode::MEMBER_ROLES) {
+			openUserProfile(profileTargetUser);
+		} else if (mediaMode == MediaMode::PINS || mediaMode == MediaMode::SEARCH || mediaMode == MediaMode::MEMBERS ||
+		           mediaMode == MediaMode::GROUP_MEMBERS || mediaMode == MediaMode::GROUP_ADD_MEMBER) {
 			openChannelTools();
 		} else if (mediaMode == MediaMode::FILES && mediaDirectory != "sdmc:/") {
 			const auto parent = mediaItems.front().value;
 			browseFiles(parent);
 		} else {
+			queuedUploadPaths.clear();
 			openComposer();
 		}
 		return;
@@ -4119,12 +4374,17 @@ void MessageScreen::updateMedia(u32 kDown, u32 kHeld, std::unique_lock<std::recu
 		if (result->done) {
 			mediaItems = std::move(result->items);
 			mediaMessages = std::move(result->messages);
+			if (mediaMode == MediaMode::GIFS && !gifFavoritesTab) {
+				cachedRemoteGifs = mediaItems;
+			}
 			if (!result->success) {
 				mediaStatus = TR("media.load_error");
 			} else if (mediaItems.empty()) {
-				mediaStatus = mediaMode == MediaMode::PINS     ? TR("pins.empty")
-				              : mediaMode == MediaMode::SEARCH ? TR("search.empty")
-				                                               : TR("media.empty");
+				mediaStatus = mediaMode == MediaMode::PINS             ? TR("pins.empty")
+				              : mediaMode == MediaMode::SEARCH         ? TR("search.empty")
+				              : mediaMode == MediaMode::SLASH_COMMANDS ? TR("slash.empty")
+				              : mediaMode == MediaMode::REACTIONS      ? TR("reactions.empty")
+				                                                       : TR("media.empty");
 			} else {
 				mediaStatus.clear();
 			}
@@ -4141,8 +4401,84 @@ void MessageScreen::updateMedia(u32 kDown, u32 kHeld, std::unique_lock<std::recu
 		mediaFirst = std::clamp(prevFirst, 0, std::max(0, (int)mediaItems.size() - 1));
 	}
 
-	if (mediaMode == MediaMode::GIFS && (kDown & KEY_Y)) {
-		openGifSearch(lock);
+	if (mediaMode == MediaMode::GIFS) {
+		if (kDown & (KEY_L | KEY_R)) {
+			gifFavoritesTab = !gifFavoritesTab;
+			mediaIndex = mediaFirst = 0;
+			if (gifFavoritesTab) {
+				loadFavoriteGifItems();
+			} else {
+				mediaItems = cachedRemoteGifs;
+				mediaStatus = mediaItems.empty() ? TR("media.empty") : "";
+			}
+			return;
+		}
+		if ((kDown & KEY_X) && !mediaItems.empty() && mediaIndex >= 0 && mediaIndex < (int)mediaItems.size()) {
+			const auto &g = mediaItems[mediaIndex];
+			bool added = Config::getInstance().toggleFavoriteGif(g.label, g.value, g.previewUrl);
+			ScreenManager::getInstance().showToast(TR(added ? "gifs.favorited" : "gifs.unfavorited"));
+			if (gifFavoritesTab) {
+				loadFavoriteGifItems();
+				mediaIndex = std::clamp(mediaIndex, 0, std::max(0, (int)mediaItems.size() - 1));
+			}
+			return;
+		}
+		if (kDown & KEY_Y) {
+			gifFavoritesTab = false;
+			openGifSearch(lock);
+			return;
+		}
+	}
+	if (mediaMode == MediaMode::FILES) {
+		if ((kDown & KEY_X) && !mediaItems.empty() && mediaIndex >= 0 && mediaIndex < (int)mediaItems.size()) {
+			const auto &f = mediaItems[mediaIndex];
+			if (!f.directory) {
+				auto it = std::find(queuedUploadPaths.begin(), queuedUploadPaths.end(), f.value);
+				if (it != queuedUploadPaths.end()) {
+					queuedUploadPaths.erase(it);
+				} else if (queuedUploadPaths.size() < 4) {
+					queuedUploadPaths.push_back(f.value);
+				} else {
+					ScreenManager::getInstance().showToast(TR("files.queue_max"));
+				}
+				mediaStatus = queuedUploadPaths.empty()
+				                  ? ""
+				                  : Core::I18n::format(TR("files.queued_count"),
+				                                       std::to_string(queuedUploadPaths.size()));
+			}
+			return;
+		}
+		if ((kDown & KEY_Y) && !queuedUploadPaths.empty()) {
+			auto paths = queuedUploadPaths;
+			queuedUploadPaths.clear();
+			uploadFiles(paths, lock);
+			return;
+		}
+	}
+	if (mediaMode == MediaMode::REACTIONS && !reactionTargetList.empty()) {
+		if (kDown & KEY_L) {
+			int next = (reactionTabIndex + (int)reactionTargetList.size() - 1) % (int)reactionTargetList.size();
+			loadReactionUsersTab(next);
+			return;
+		}
+		if (kDown & KEY_R) {
+			int next = (reactionTabIndex + 1) % (int)reactionTargetList.size();
+			loadReactionUsersTab(next);
+			return;
+		}
+	}
+	if (mediaMode == MediaMode::GROUP_MEMBERS && (kDown & KEY_X) && !mediaItems.empty()) {
+		std::string uid = mediaItems[mediaIndex].value;
+		auto &client = Discord::DiscordClient::getInstance();
+		if (!uid.empty() && uid != client.getCurrentUser().id) {
+			auto token = aliveToken;
+			client.removeGroupDMRecipient(channelId, uid, [this, token](bool ok) {
+				ScreenManager::getInstance().showToast(TR(ok ? "group_dm.member_removed" : "common.error"));
+				if (ok && *token) {
+					openGroupMembers();
+				}
+			});
+		}
 		return;
 	}
 	if (mediaMode == MediaMode::SEARCH && (kDown & KEY_Y)) {
@@ -4183,9 +4519,8 @@ void MessageScreen::updateMedia(u32 kDown, u32 kHeld, std::unique_lock<std::recu
 		hidTouchRead(&touch);
 		if (mediaMode == MediaMode::PROFILE) {
 			float startY = 148.0f;
-			if (touch.px >= 12 && touch.px <= 308 && touch.py >= startY &&
-			    touch.py < startY + (float)mediaItems.size() * 23.0f) {
-				int tapped = (int)((touch.py - startY) / 23.0f);
+			if (touch.px >= 12 && touch.px <= 308 && touch.py >= startY && touch.py < startY + 3 * 23.0f) {
+				int tapped = mediaFirst + (int)((touch.py - startY) / 23.0f);
 				if (tapped >= 0 && tapped < (int)mediaItems.size()) {
 					mediaIndex = tapped;
 					activate = true;
@@ -4205,7 +4540,8 @@ void MessageScreen::updateMedia(u32 kDown, u32 kHeld, std::unique_lock<std::recu
 			}
 		}
 	}
-	mediaFirst = std::clamp(mediaFirst, std::max(0, mediaIndex - MEDIA_ROWS + 1), mediaIndex);
+	const int visRows = (mediaMode == MediaMode::PROFILE) ? 3 : MEDIA_ROWS;
+	mediaFirst = std::clamp(mediaFirst, std::max(0, mediaIndex - visRows + 1), mediaIndex);
 	if (activate) {
 		const auto item = mediaItems[mediaIndex];
 		selectMediaItem(item, lock);
@@ -4217,12 +4553,19 @@ void MessageScreen::selectMediaItem(const MediaItem &item, std::unique_lock<std:
 	switch (mediaMode) {
 	case MediaMode::MENU:
 		if (item.value == "gifs") {
-			openGifSearch(lock);
+			openGifPicker();
 		} else if (item.value == "emoji") {
 			mediaMode = MediaMode::CLOSED;
 			openEmojiPicker(true, true);
 		} else if (item.value == "files") {
+			queuedUploadPaths.clear();
 			browseFiles("sdmc:/");
+		} else if (item.value == "camera") {
+			openCameraCapture();
+		} else if (item.value == "voice_msg") {
+			openVoiceRecorder();
+		} else if (item.value == "slash") {
+			openSlashCommands();
 		} else if (item.value == "mention") {
 			openMentionPicker();
 		} else if (item.value == "channel_link") {
@@ -4234,10 +4577,33 @@ void MessageScreen::selectMediaItem(const MediaItem &item, std::unique_lock<std:
 		}
 		break;
 	case MediaMode::TOOLS:
-		if (item.value == "pins") {
+		if (item.value == "jump_present") {
+			mediaMode = MediaMode::CLOSED;
+			jumpToPresent();
+		} else if (item.value == "pins") {
 			openPinnedMessages();
 		} else if (item.value == "search") {
 			openMessageSearch(lock);
+		} else if (item.value == "group_members") {
+			openGroupMembers();
+		} else if (item.value == "group_add") {
+			openGroupAddMember();
+		} else if (item.value == "group_rename") {
+			lock.unlock();
+			auto res = runKeyboard(TR("group_dm.rename_hint"), channelName, false, 100);
+			lock.lock();
+			if (res.button == SWKBD_BUTTON_RIGHT) {
+				mediaMode = MediaMode::CLOSED;
+				auto token = aliveToken;
+				std::string newName = res.text;
+				client.renameGroupDM(channelId, newName, [this, token, newName](bool ok) {
+					ScreenManager::getInstance().showToast(TR(ok ? "group_dm.renamed" : "common.error"));
+					if (ok && *token && !newName.empty()) {
+						channelName = newName;
+						truncatedChannelName = getTruncatedRichText(channelName, 310.0f - 56.0f, 0.55f, 0.55f);
+					}
+				});
+			}
 		} else if (item.value == "members") {
 			openMemberList();
 		} else if (item.value == "threads") {
@@ -4271,6 +4637,31 @@ void MessageScreen::selectMediaItem(const MediaItem &item, std::unique_lock<std:
 					ScreenManager::getInstance().showToast(TR("invite.failed"));
 				}
 			});
+		} else if (item.value == "change_nick") {
+			lock.unlock();
+			auto res = runKeyboard(TR("server.nick_hint"), "", false, 32);
+			lock.lock();
+			if (res.button == SWKBD_BUTTON_RIGHT) {
+				mediaMode = MediaMode::CLOSED;
+				client.updateMyServerNickname(guildId, res.text, [](bool ok) {
+					ScreenManager::getInstance().showToast(TR(ok ? "server.nick_updated" : "server.nick_failed"));
+				});
+			}
+		} else if (item.value == "edit_topic") {
+			lock.unlock();
+			auto res = runKeyboard(TR("channel.topic_hint"), channelTopic, true, 500);
+			lock.lock();
+			if (res.button == SWKBD_BUTTON_RIGHT) {
+				mediaMode = MediaMode::CLOSED;
+				auto token = aliveToken;
+				std::string newTopic = res.text;
+				client.editChannelTopic(channelId, newTopic, [this, token, newTopic](bool ok) {
+					ScreenManager::getInstance().showToast(TR(ok ? "channel.topic_updated" : "common.error"));
+					if (ok && *token) {
+						channelTopic = newTopic;
+					}
+				});
+			}
 		}
 		break;
 	case MediaMode::PINS:
@@ -4410,6 +4801,23 @@ void MessageScreen::selectMediaItem(const MediaItem &item, std::unique_lock<std:
 				ScreenManager::getInstance().showToast(TR(ok ? "friends.blocked" : "common.error"));
 			});
 			mediaMode = MediaMode::CLOSED;
+		} else if (item.value == "manage_roles") {
+			openMemberRoles(profileTargetUser);
+		} else if (item.value == "timeout_10m") {
+			client.timeoutMember(profileTargetGuildId, profileTargetUser.id, 10, [](bool ok) {
+				ScreenManager::getInstance().showToast(TR(ok ? "mod.timeout_ok" : "mod.action_failed"));
+			});
+			mediaMode = MediaMode::CLOSED;
+		} else if (item.value == "kick") {
+			client.kickMember(profileTargetGuildId, profileTargetUser.id, [](bool ok) {
+				ScreenManager::getInstance().showToast(TR(ok ? "mod.kick_ok" : "mod.action_failed"));
+			});
+			mediaMode = MediaMode::CLOSED;
+		} else if (item.value == "ban") {
+			client.banMember(profileTargetGuildId, profileTargetUser.id, [](bool ok) {
+				ScreenManager::getInstance().showToast(TR(ok ? "mod.ban_ok" : "mod.action_failed"));
+			});
+			mediaMode = MediaMode::CLOSED;
 		}
 		break;
 	}
@@ -4425,9 +4833,58 @@ void MessageScreen::selectMediaItem(const MediaItem &item, std::unique_lock<std:
 	case MediaMode::FILES:
 		if (item.directory) {
 			browseFiles(item.value);
+		} else if (!queuedUploadPaths.empty()) {
+			auto paths = queuedUploadPaths;
+			if (std::find(paths.begin(), paths.end(), item.value) == paths.end() && paths.size() < 4) {
+				paths.push_back(item.value);
+			}
+			queuedUploadPaths.clear();
+			uploadFiles(paths, lock);
 		} else {
 			uploadFile(item.value, item.label, lock);
 		}
+		break;
+	case MediaMode::SLASH_COMMANDS: {
+		for (const auto &cmd : slashCommands) {
+			if (cmd.id == item.value) {
+				executeSlashCommand(cmd, lock);
+				break;
+			}
+		}
+		break;
+	}
+	case MediaMode::REACTIONS:
+	case MediaMode::GROUP_MEMBERS: {
+		Discord::User u;
+		u.id = item.value;
+		u.username = item.previewUrl.empty() ? item.label : item.previewUrl;
+		openUserProfile(u);
+		break;
+	}
+	case MediaMode::GROUP_ADD_MEMBER: {
+		std::string uid = item.value;
+		mediaMode = MediaMode::CLOSED;
+		client.addGroupDMRecipient(channelId, uid, [](bool ok) {
+			ScreenManager::getInstance().showToast(TR(ok ? "group_dm.member_added" : "common.error"));
+		});
+		break;
+	}
+	case MediaMode::MEMBER_ROLES: {
+		std::string rid = item.value;
+		bool currentlyHas = (item.previewUrl == "1");
+		auto token = aliveToken;
+		client.toggleMemberRole(profileTargetGuildId, profileTargetUser.id, rid, !currentlyHas,
+		                        [this, token, currentlyHas](bool ok) {
+			                        ScreenManager::getInstance().showToast(
+			                            TR(ok ? (currentlyHas ? "mod.role_removed" : "mod.role_added")
+			                                  : "mod.action_failed"));
+			                        if (ok && *token) {
+				                        openMemberRoles(profileTargetUser);
+			                        }
+		                        });
+		break;
+	}
+	case MediaMode::VOICE_RECORD:
 		break;
 	case MediaMode::EXPRESSION_GUILDS:
 		mediaMode = MediaMode::CLOSED;
@@ -4582,8 +5039,9 @@ void MessageScreen::renderMedia() {
 		}
 
 		float ay = 148.0f;
-		for (size_t i = 0; i < mediaItems.size() && i < 3; i++) {
-			drawPopupMenuItem(12.0f, ay, 296.0f, 20.0f, 0.52f, (int)i == mediaIndex, ScreenManager::colorSelection());
+		int pEnd = std::min((int)mediaItems.size(), mediaFirst + 3);
+		for (int i = mediaFirst; i < pEnd; i++) {
+			drawPopupMenuItem(12.0f, ay, 296.0f, 20.0f, 0.52f, i == mediaIndex, ScreenManager::colorSelection());
 			drawText(20.0f, ay + 3.0f, 0.55f, 0.38f, 0.38f, ScreenManager::colorText(), mediaItems[i].label);
 			ay += 23.0f;
 		}
@@ -4592,10 +5050,47 @@ void MessageScreen::renderMedia() {
 		return;
 	}
 
+	if (mediaMode == MediaMode::VOICE_RECORD) {
+		drawRoundedRect(0, 0, 0.5f, 320, 32, 0, ScreenManager::colorBackgroundLight());
+		drawText(12, 8, 0.55f, 0.5f, 0.5f, ScreenManager::colorText(), TR("voice_msg.title"));
+
+		double secs = voiceRecording ? ((double)(osGetTime() - voiceRecordStartMs) / 1000.0) : voiceRecordDuration;
+		if (secs > 30.0) secs = 30.0;
+		char tbuf[32];
+		snprintf(tbuf, sizeof(tbuf), "%02d:%02d / 00:30", (int)secs / 60, (int)secs % 60);
+
+		u32 dotCol = voiceRecording ? ScreenManager::colorError()
+		                            : (voiceRecordedReady ? ScreenManager::colorSuccess() : ScreenManager::colorTextMuted());
+		drawCircle(160.0f, 76.0f, 0.55f, 18.0f, dotCol);
+		drawCenteredText(104.0f, 0.55f, 0.62f, 0.62f, ScreenManager::colorText(), tbuf, 320.0f);
+
+		// Audio peak level bar
+		drawRoundedRect(30.0f, 136.0f, 0.52f, 260.0f, 14.0f, 6.0f, ScreenManager::colorBackground());
+		int peak = (voiceRecording && voiceRecorder) ? voiceRecorder->lastPeak() : 0;
+		float ratio = std::clamp((float)peak / 18000.0f, 0.0f, 1.0f);
+		if (ratio > 0.02f) {
+			drawRoundedRect(30.0f, 136.0f, 0.54f, 260.0f * ratio, 14.0f, 6.0f, ScreenManager::colorSuccess());
+		}
+
+		if (!mediaStatus.empty()) {
+			drawCenteredText(160.0f, 0.55f, 0.42f, 0.42f, ScreenManager::colorTextMuted(), mediaStatus, 320.0f);
+		}
+
+		std::string controls = "\uE000: " + TR(voiceRecording ? "voice_msg.stop" : "voice_msg.record");
+		if (voiceRecording || voiceRecordedReady) {
+			controls += "   \uE003: " + TR("common.send");
+		}
+		controls += "   \uE001: " + TR("common.back");
+		drawText(12, 218, 0.55f, 0.40f, 0.40f, ScreenManager::colorTextMuted(), controls);
+		return;
+	}
+
 	std::string title;
 	switch (mediaMode) {
 	case MediaMode::MENU: title = TR("media.title"); break;
-	case MediaMode::GIFS: title = TR("media.gifs"); break;
+	case MediaMode::GIFS:
+		title = TR("media.gifs") + " (" + TR(gifFavoritesTab ? "gifs.favorites" : "gifs.trending") + ")";
+		break;
 	case MediaMode::FILES: title = mediaDirectory; break;
 	case MediaMode::PLAYBACK: title = TR("playback.play"); break;
 	case MediaMode::EXPRESSION_GUILDS: title = TR("expression.server"); break;
@@ -4607,6 +5102,20 @@ void MessageScreen::renderMedia() {
 	case MediaMode::MENTIONS: title = TR("media.mention"); break;
 	case MediaMode::CHANNELS: title = TR("media.channel_link"); break;
 	case MediaMode::POLL_CREATOR: title = TR("poll.create.title"); break;
+	case MediaMode::SLASH_COMMANDS: title = TR("slash.title"); break;
+	case MediaMode::REACTIONS:
+		if (reactionTabIndex >= 0 && reactionTabIndex < (int)reactionTargetList.size()) {
+			const auto &r = reactionTargetList[reactionTabIndex];
+			title = TR("reactions.title") + " " + r.emoji.name + " (" + std::to_string(r.count) + ") [" +
+			        std::to_string(reactionTabIndex + 1) + "/" + std::to_string(reactionTargetList.size()) + "]";
+		} else {
+			title = TR("reactions.title");
+		}
+		break;
+	case MediaMode::GROUP_MEMBERS: title = TR("group_dm.members"); break;
+	case MediaMode::GROUP_ADD_MEMBER: title = TR("group_dm.add_member"); break;
+	case MediaMode::MEMBER_ROLES: title = TR("mod.manage_roles"); break;
+	case MediaMode::VOICE_RECORD:
 	case MediaMode::PROFILE:
 	case MediaMode::CLOSED: return;
 	}
@@ -4622,8 +5131,18 @@ void MessageScreen::renderMedia() {
 		const float y = MEDIA_ROW_Y + (i - mediaFirst) * MEDIA_ROW_H;
 		drawPopupMenuItem(10, y, rowWidth, 25, 0.52f, i == mediaIndex, ScreenManager::colorSelection());
 		const float x = 17.0f;
+		std::string rowLabel = item.label;
+		if (mediaMode == MediaMode::GIFS && Config::getInstance().isFavoriteGif(item.value)) {
+			rowLabel = "* " + rowLabel;
+		} else if (mediaMode == MediaMode::FILES && !item.directory) {
+			auto qIt = std::find(queuedUploadPaths.begin(), queuedUploadPaths.end(), item.value);
+			if (qIt != queuedUploadPaths.end()) {
+				int qNum = (int)std::distance(queuedUploadPaths.begin(), qIt) + 1;
+				rowLabel = "[" + std::to_string(qNum) + "] " + rowLabel;
+			}
+		}
 		drawRichText(x, y + 5, 0.55f, 0.43f, 0.43f, ScreenManager::colorText(),
-		             getTruncatedRichText(item.label, rowWidth - x + 4, 0.43f, 0.43f));
+		             getTruncatedRichText(rowLabel, rowWidth - x + 4, 0.43f, 0.43f));
 	}
 
 	if (gifs && !mediaItems[mediaIndex].previewUrl.empty()) {
@@ -4645,20 +5164,46 @@ void MessageScreen::renderMedia() {
 		const float y = mediaItems.empty() ? 60.0f : 193.0f;
 		drawText(12, y, 0.55f, 0.42f, 0.42f, ScreenManager::colorTextMuted(), mediaStatus);
 	}
-	std::string controls = "\uE000: " +
-	                       TR(mediaMode == MediaMode::GIFS ? "common.send"
-	                          : (mediaMode == MediaMode::PINS || mediaMode == MediaMode::SEARCH) ? "inbox.jump"
-	                                                                                             : "common.select") +
-	                       "   \uE001: " + TR("common.back");
-	if (mediaMode == MediaMode::GIFS || mediaMode == MediaMode::SEARCH) {
-		controls += "   \uE003: " + TR("media.search_button");
-	} else if (mediaMode == MediaMode::PINS) {
-		controls += "   \uE002: " + TR("message.menu.unpin");
+	std::string controls;
+	if (mediaMode == MediaMode::GIFS) {
+		controls = "\uE000:" + TR("common.send") + " \uE002:" + TR("gifs.fav_short") + " \uE003:" +
+		           TR("media.search_button") + " \uE004/\uE005:" + TR("gifs.tab_short");
+	} else if (mediaMode == MediaMode::FILES) {
+		controls = "\uE000:" + TR("common.select") + " \uE002:" + TR("files.queue_short");
+		if (!queuedUploadPaths.empty()) {
+			controls += " \uE003:" + TR("common.send") + "(" + std::to_string(queuedUploadPaths.size()) + ")";
+		}
+		controls += " \uE001:" + TR("common.back");
+	} else if (mediaMode == MediaMode::REACTIONS) {
+		controls = "\uE004/\uE005:" + TR("reactions.switch") + "  \uE000:" + TR("message.menu.profile") +
+		           "  \uE001:" + TR("common.close");
+	} else if (mediaMode == MediaMode::GROUP_MEMBERS) {
+		controls = "\uE000:" + TR("message.menu.profile") + "  \uE002:" + TR("group_dm.remove") +
+		           "  \uE001:" + TR("common.back");
+	} else {
+		controls = "\uE000: " +
+		           TR((mediaMode == MediaMode::PINS || mediaMode == MediaMode::SEARCH) ? "inbox.jump"
+		                                                                               : "common.select") +
+		           "   \uE001: " + TR("common.back");
+		if (mediaMode == MediaMode::SEARCH) {
+			controls += "   \uE003: " + TR("media.search_button");
+		} else if (mediaMode == MediaMode::PINS) {
+			controls += "   \uE002: " + TR("message.menu.unpin");
+		}
 	}
-	drawText(12, 218, 0.55f, 0.40f, 0.40f, ScreenManager::colorTextMuted(), controls);
+	drawText(12, 218, 0.55f, 0.38f, 0.38f, ScreenManager::colorTextMuted(), controls);
 }
 
 void MessageScreen::sendComposedMessage(const std::string &content, const Discord::Sticker *sticker) {
+	int slowRem = slowmodeRemainingSeconds();
+	if (slowRem > 0) {
+		ScreenManager::getInstance().showToast(
+		    Core::I18n::format(TR("slowmode.wait"), std::to_string(slowRem)));
+		return;
+	}
+	if (channelSlowmodeSeconds > 0) {
+		channelLastSentAtMs[channelId] = osGetTime();
+	}
 	auto &client = Discord::DiscordClient::getInstance();
 	auto optimistic = createOptimisticMessage(content);
 	if (sticker) {
@@ -4687,6 +5232,12 @@ void MessageScreen::openKeyboard() {
 	auto &client = Discord::DiscordClient::getInstance();
 	if (!client.canSendMessage(channelId)) {
 		ScreenManager::getInstance().showToast(TR("message.no_permission"));
+		return;
+	}
+	int slowRem = slowmodeRemainingSeconds();
+	if (slowRem > 0) {
+		ScreenManager::getInstance().showToast(
+		    Core::I18n::format(TR("slowmode.wait"), std::to_string(slowRem)));
 		return;
 	}
 
@@ -4813,6 +5364,31 @@ void MessageScreen::showMessageOptions() {
 		addOption("PlayMedia", "playback.play");
 	}
 
+	bool hasViewableImage = false;
+	for (const auto &a : msg.attachments) {
+		if (isImageAttachment(a)) {
+			hasViewableImage = true;
+			break;
+		}
+	}
+	if (!hasViewableImage) {
+		for (const auto &e : msg.embeds) {
+			if (!e.image_url.empty() || !e.thumbnail_url.empty() || !e.gif_url.empty()) {
+				hasViewableImage = true;
+				break;
+			}
+		}
+	}
+	if (hasViewableImage) {
+		addOption("ViewImage", "message.menu.view_image");
+	}
+	if (!msg.attachments.empty() || hasViewableImage) {
+		addOption("SaveAttachment", "message.menu.save_sd");
+	}
+	if (!extractInviteCodeFromContent(msg.content).empty()) {
+		addOption("JoinInvite", "message.menu.join_invite");
+	}
+
 	std::string formattedContent = msg.displayContent;
 	bool hasSpoiler =
 	    !formattedContent.empty() && UI::MarkdownRenderer::get(formattedContent, 350.0f, 0.4f)->hasSpoiler;
@@ -4828,9 +5404,10 @@ void MessageScreen::showMessageOptions() {
 	if (msg.isEphemeral()) {
 		addOption("Dismiss", "message.menu.dismiss");
 	} else {
-		// A takes over the message once it has controls, so reacting needs another way in.
+		// A takes over the message once it has controls, playable media, or viewable images, so reacting needs a menu entry.
 		const auto controls = selectedControls();
-		if (hasPlayableMedia || std::any_of(controls.begin(), controls.end(),
+		if (hasPlayableMedia || hasViewableImage ||
+		    std::any_of(controls.begin(), controls.end(),
 		                [this](const Discord::MessageControl *control) { return canUseControl(*control); })) {
 			addOption("React", "message.menu.react");
 		}
@@ -4839,8 +5416,16 @@ void MessageScreen::showMessageOptions() {
 			addOption("ReactServer", "media.react");
 		}
 
+		if (!msg.reactions.empty()) {
+			addOption("ViewReactions", "message.menu.who_reacted");
+		}
+
 		if (canSend) {
 			addOption("Reply", "message.menu.reply");
+			if (!msg.content.empty()) {
+				addOption("QuoteMessage", "message.menu.quote");
+				addOption("CopyToDraft", "message.menu.copy_draft");
+			}
 		}
 
 		if (!msg.referencedMessageId.empty()) {
@@ -5931,6 +6516,598 @@ void MessageScreen::catchUpMessages() {
 			    }
 		    }
 	    });
+}
+
+int MessageScreen::slowmodeRemainingSeconds() const {
+	if (channelSlowmodeSeconds <= 0) {
+		return 0;
+	}
+	auto it = channelLastSentAtMs.find(channelId);
+	if (it == channelLastSentAtMs.end()) {
+		return 0;
+	}
+	uint64_t now = osGetTime();
+	uint64_t elapsedMs = (now >= it->second) ? (now - it->second) : 0;
+	uint64_t limitMs = (uint64_t)channelSlowmodeSeconds * 1000ULL;
+	if (elapsedMs >= limitMs) {
+		return 0;
+	}
+	return (int)((limitMs - elapsedMs + 999ULL) / 1000ULL);
+}
+
+std::string MessageScreen::extractInviteCodeFromContent(const std::string &content) {
+	if (content.empty()) {
+		return "";
+	}
+	static const char *prefixes[] = {"discord.gg/", "discord.com/invite/", "discordapp.com/invite/"};
+	for (const char *prefix : prefixes) {
+		size_t pos = content.find(prefix);
+		if (pos == std::string::npos) {
+			continue;
+		}
+		size_t start = pos + strlen(prefix);
+		size_t end = start;
+		while (end < content.size()) {
+			unsigned char ch = (unsigned char)content[end];
+			if (std::isalnum(ch) || ch == '-' || ch == '_') {
+				end++;
+			} else {
+				break;
+			}
+		}
+		if (end > start) {
+			return content.substr(start, end - start);
+		}
+	}
+	return "";
+}
+
+float MessageScreen::drawInviteCard(const std::string &code, float x, float y, float maxWidth) {
+	auto &client = Discord::DiscordClient::getInstance();
+	Discord::InviteInfo info = client.getCachedInviteInfo(code);
+	if (!info.loaded && !info.failed) {
+		client.fetchInviteInfo(code);
+	}
+	float cardW = std::min(maxWidth, 300.0f);
+	float cardH = 38.0f;
+	drawRoundedRect(x, y, 0.48f, cardW, cardH, 6.0f, ScreenManager::colorEmbed());
+	C2D_DrawRectSolid(x, y + 4.0f, 0.49f, 3.0f, cardH - 8.0f, ScreenManager::colorSuccess());
+
+	std::string title = info.loaded ? info.guildName : ("discord.gg/" + code);
+	drawRichText(x + 9.0f, y + 4.0f, 0.51f, 0.42f, 0.42f, ScreenManager::colorText(),
+	             getTruncatedRichText(title, cardW - 18.0f, 0.42f, 0.42f));
+
+	std::string meta;
+	if (info.loaded) {
+		meta = std::to_string(info.presenceCount) + " " + TR("status.online") + "  \u2022  " +
+		       std::to_string(info.memberCount) + " " + TR("server.members") + "  [\uE002: " + TR("server.join") + "]";
+	} else if (info.failed) {
+		meta = TR("invite.invalid");
+	} else {
+		meta = TR("common.loading");
+	}
+	drawText(x + 9.0f, y + 21.0f, 0.51f, 0.32f, 0.32f, ScreenManager::colorTextMuted(),
+	         getTruncatedText(meta, cardW - 18.0f, 0.32f, 0.32f));
+	return y + 42.0f;
+}
+
+float MessageScreen::drawVoiceMessageCard(const Discord::Attachment &att, float x, float y, float maxWidth) {
+	float cardW = std::min(maxWidth, 260.0f);
+	float cardH = 32.0f;
+	drawRoundedRect(x, y, 0.48f, cardW, cardH, 10.0f, ScreenManager::colorEmbedMedia());
+
+	// Play circle button
+	drawCircle(x + 16.0f, y + 16.0f, 0.50f, 10.0f, ScreenManager::colorAccent());
+	C2D_DrawTriangle(x + 13.0f, y + 11.0f, ScreenManager::colorWhite(), x + 13.0f, y + 21.0f,
+	                 ScreenManager::colorWhite(), x + 21.0f, y + 16.0f, ScreenManager::colorWhite(), 0.52f);
+
+	// Decode base64 waveform bars
+	std::vector<unsigned char> samples;
+	if (!att.waveform.empty()) {
+		samples = Utils::Base64::decode(att.waveform);
+	}
+	const int bars = 28;
+	float waveX = x + 32.0f;
+	float waveW = cardW - 84.0f;
+	float step = waveW / (float)bars;
+	for (int i = 0; i < bars; ++i) {
+		float amp = 0.25f;
+		if (!samples.empty()) {
+			size_t idx = (size_t)((double)i * samples.size() / bars);
+			if (idx >= samples.size()) idx = samples.size() - 1;
+			amp = std::max(0.15f, (float)samples[idx] / 255.0f);
+		} else {
+			amp = 0.25f + 0.45f * std::fabs(std::sin((float)i * 0.65f));
+		}
+		float bh = std::max(3.0f, amp * 20.0f);
+		float bx = waveX + i * step;
+		float by = y + (cardH - bh) / 2.0f;
+		C2D_DrawRectSolid(bx, by, 0.51f, std::max(2.0f, step - 1.5f), bh, ScreenManager::colorLink());
+	}
+
+	int totalSec = (int)std::round(att.durationSecs);
+	char durBuf[16];
+	snprintf(durBuf, sizeof(durBuf), "%d:%02d", totalSec / 60, totalSec % 60);
+	drawText(x + cardW - 44.0f, y + 9.0f, 0.52f, 0.40f, 0.40f, ScreenManager::colorText(), durBuf);
+	return y + 36.0f;
+}
+
+void MessageScreen::openGifPicker() {
+	mediaMode = MediaMode::GIFS;
+	gifFavoritesTab = false;
+	mediaItems.clear();
+	mediaIndex = mediaFirst = keyRepeatTimer = 0;
+	mediaTapIndex = -1;
+	mediaStatus = TR("common.loading");
+	mediaResults = std::make_shared<MediaResults>();
+	Discord::DiscordClient::getInstance().fetchTrendingGifs(
+	    [result = mediaResults](std::vector<Discord::GifResult> gifs, bool success) {
+		    std::lock_guard<std::mutex> lock(result->mutex);
+		    for (auto &gif : gifs) {
+			    std::string title = gif.title.empty() ? "GIF" : gif.title;
+			    result->items.push_back({std::move(title), std::move(gif.url), std::move(gif.previewUrl), false});
+		    }
+		    result->success = success;
+		    result->done = true;
+	    });
+}
+
+void MessageScreen::loadFavoriteGifItems() {
+	mediaItems.clear();
+	auto favs = Config::getInstance().getFavoriteGifs();
+	for (const auto &g : favs) {
+		mediaItems.push_back({g.title.empty() ? "GIF" : g.title, g.url, g.previewUrl, false});
+	}
+	mediaStatus = mediaItems.empty() ? TR("gifs.favorites_empty") : "";
+}
+
+void MessageScreen::uploadFiles(const std::vector<std::string> &paths, std::unique_lock<std::recursive_mutex> &lock) {
+	if (paths.empty()) {
+		return;
+	}
+	if (paths.size() == 1) {
+		size_t slash = paths[0].find_last_of('/');
+		std::string name = (slash != std::string::npos) ? paths[0].substr(slash + 1) : paths[0];
+		uploadFile(paths[0], name, lock);
+		return;
+	}
+	auto &client = Discord::DiscordClient::getInstance();
+	auto &screens = ScreenManager::getInstance();
+	if (uploadResult) {
+		screens.showToast(TR("media.uploading"));
+		return;
+	}
+	if (!client.canSendMessage(channelId)) {
+		screens.showToast(TR("message.no_permission"));
+		return;
+	}
+	long long totalBytes = 0;
+	for (const auto &p : paths) {
+		struct stat info {};
+		if (stat(p.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) {
+			screens.showToast(TR("media.file_error"));
+			return;
+		}
+		totalBytes += info.st_size;
+	}
+	if (totalBytes > Network::MAX_ATTACHMENT_BYTES) {
+		screens.showToast(TR("media.file_size"));
+		return;
+	}
+
+	std::string label = std::to_string(paths.size()) + " files";
+	lock.unlock();
+	auto caption = runKeyboard(Core::I18n::format(TR("media.caption"), label), "", true, 500);
+	lock.lock();
+	if (caption.button != SWKBD_BUTTON_RIGHT) {
+		return;
+	}
+
+	mediaMode = MediaMode::CLOSED;
+	uploadResult = std::make_shared<UploadResult>();
+	screens.showToast(TR("media.uploading"));
+	client.sendAttachments(channelId, paths, caption.text,
+	                       [result = uploadResult](const Discord::Message &msg, bool success, int code) {
+		                       std::lock_guard<std::mutex> resultLock(result->mutex);
+		                       result->message = msg;
+		                       result->success = success;
+		                       result->code = code;
+		                       result->done = true;
+	                       });
+}
+
+void MessageScreen::openSlashCommands() {
+	mediaMode = MediaMode::SLASH_COMMANDS;
+	mediaItems.clear();
+	slashCommands.clear();
+	mediaIndex = mediaFirst = keyRepeatTimer = 0;
+	mediaTapIndex = -1;
+	mediaStatus = TR("common.loading");
+	mediaResults = std::make_shared<MediaResults>();
+	auto token = aliveToken;
+	Discord::DiscordClient::getInstance().fetchApplicationCommands(
+	    guildId, [this, token, result = mediaResults](std::vector<Discord::ApplicationCommand> cmds, bool ok) {
+		    std::lock_guard<std::mutex> lock(result->mutex);
+		    if (*token) {
+			    slashCommands = cmds;
+		    }
+		    for (const auto &c : cmds) {
+			    std::string lbl = "/" + c.name;
+			    if (!c.description.empty()) {
+				    lbl += " - " + c.description;
+			    }
+			    result->items.push_back({std::move(lbl), c.id, c.applicationId, false});
+		    }
+		    result->success = ok;
+		    result->done = true;
+	    });
+}
+
+void MessageScreen::executeSlashCommand(const Discord::ApplicationCommand &cmd,
+                                        std::unique_lock<std::recursive_mutex> &lock) {
+	std::vector<std::pair<std::string, std::string>> values;
+	for (const auto &opt : cmd.options) {
+		std::string hint = "/" + cmd.name + " " + opt.name;
+		if (!opt.description.empty()) {
+			hint += ": " + opt.description;
+		}
+		if (!opt.choices.empty()) {
+			hint += " (";
+			for (size_t i = 0; i < opt.choices.size() && i < 4; ++i) {
+				if (i > 0) hint += "/";
+				hint += opt.choices[i].first;
+			}
+			hint += ")";
+		} else if (!opt.required) {
+			hint += " (optional)";
+		}
+
+		std::string initial = !opt.choices.empty() ? opt.choices[0].second : "";
+		lock.unlock();
+		auto res = runKeyboard(hint, initial, false, 200);
+		lock.lock();
+		if (res.button != SWKBD_BUTTON_RIGHT) {
+			if (opt.required) {
+				return;
+			}
+			continue;
+		}
+		if (res.text.empty()) {
+			if (opt.required) {
+				ScreenManager::getInstance().showToast(TR("slash.required_missing"));
+				return;
+			}
+			continue;
+		}
+		// Match choice name -> choice value if user typed the label
+		std::string finalVal = res.text;
+		for (const auto &ch : opt.choices) {
+			if (strcasecmp(ch.first.c_str(), res.text.c_str()) == 0) {
+				finalVal = ch.second;
+				break;
+			}
+		}
+		values.push_back({opt.name, finalVal});
+	}
+
+	mediaMode = MediaMode::CLOSED;
+	std::string nonce = std::to_string(osGetTime());
+	ScreenManager::getInstance().showToast("/" + cmd.name + "...");
+	Discord::DiscordClient::getInstance().sendSlashCommand(
+	    channelId, guildId, cmd, values, nonce, [](bool ok) {
+		    if (!ok) {
+			    ScreenManager::getInstance().showToast(TR("slash.failed"));
+		    }
+	    });
+}
+
+void MessageScreen::openVoiceRecorder() {
+	stopVoiceRecording(false);
+	mediaMode = MediaMode::VOICE_RECORD;
+	mediaItems.clear();
+	mediaIndex = mediaFirst = 0;
+	voiceRecordedReady = false;
+	voiceRecordDuration = 0.0;
+	voiceRecordOgg.clear();
+	voiceRecordPeaks.clear();
+	voiceRecordWaveform.clear();
+	mediaStatus = TR("voice_msg.ready");
+}
+
+void MessageScreen::stopVoiceRecording(bool keepAudio) {
+	if (voiceRecording) {
+		voiceRecording = false;
+		if (voiceRecorder) {
+			voiceRecorder->stop();
+			voiceRecorder.reset();
+		}
+		if (keepAudio && voiceOggWriter) {
+			voiceRecordDuration = (double)(osGetTime() - voiceRecordStartMs) / 1000.0;
+			if (voiceRecordDuration > 30.0) {
+				voiceRecordDuration = 30.0;
+			}
+			voiceRecordOgg = voiceOggWriter->finish();
+			voiceRecordWaveform = Utils::OggOpus::Writer::buildWaveformBase64(voiceRecordPeaks);
+			voiceRecordedReady = !voiceRecordOgg.empty();
+			mediaStatus = voiceRecordedReady ? TR("voice_msg.recorded") : TR("voice_msg.empty");
+		}
+		voiceOggWriter.reset();
+	} else if (!keepAudio) {
+		voiceRecorder.reset();
+		voiceOggWriter.reset();
+		voiceRecordedReady = false;
+		voiceRecordOgg.clear();
+		voiceRecordPeaks.clear();
+	}
+}
+
+void MessageScreen::updateVoiceRecorder() {
+	if (!voiceRecording || !voiceRecorder || !voiceOggWriter) {
+		return;
+	}
+	int16_t pcm[Discord::VoiceCapture::FRAME_SAMPLES];
+	uint8_t opusBuf[256];
+	int framesThisTick = 0;
+	while (framesThisTick < 6 && voiceRecorder->readFrame(pcm)) {
+		framesThisTick++;
+		int peak = 0;
+		for (int i = 0; i < Discord::VoiceCapture::FRAME_SAMPLES; ++i) {
+			int a = std::abs((int)pcm[i]);
+			if (a > peak) peak = a;
+		}
+		voiceRecordPeaks.push_back((uint8_t)std::clamp(peak / 128, 0, 255));
+		int encoded = voiceRecorder->encode(pcm, opusBuf, sizeof(opusBuf));
+		if (encoded > 0) {
+			voiceOggWriter->addPacket(opusBuf, (size_t)encoded, 960);
+		}
+	}
+	uint64_t elapsed = osGetTime() - voiceRecordStartMs;
+	if (elapsed >= 30000) {
+		stopVoiceRecording(true);
+	}
+}
+
+void MessageScreen::sendRecordedVoiceMessage() {
+	if (voiceRecordOgg.empty()) {
+		return;
+	}
+	auto &client = Discord::DiscordClient::getInstance();
+	if (!client.canSendMessage(channelId)) {
+		ScreenManager::getInstance().showToast(TR("message.no_permission"));
+		return;
+	}
+	auto ogg = std::move(voiceRecordOgg);
+	double dur = voiceRecordDuration;
+	std::string wave = voiceRecordWaveform;
+	voiceRecordedReady = false;
+	mediaMode = MediaMode::CLOSED;
+	ScreenManager::getInstance().showToast(TR("voice_msg.sending"));
+
+	auto token = aliveToken;
+	client.sendVoiceMessage(channelId, ogg, dur, wave,
+	                        [this, token](const Discord::Message &msg, bool ok, int) {
+		                        if (!*token) return;
+		                        if (ok && !msg.id.empty()) {
+			                        onMessageCreate(msg);
+		                        }
+		                        ScreenManager::getInstance().showToast(
+		                            TR(ok ? "voice_msg.sent" : "voice_msg.failed"));
+	                        });
+}
+
+void MessageScreen::openReactionsViewer(const Discord::Message &msg) {
+	if (msg.reactions.empty()) {
+		return;
+	}
+	reactionTargetMsgId = msg.id;
+	reactionTargetList = msg.reactions;
+	mediaMode = MediaMode::REACTIONS;
+	loadReactionUsersTab(0);
+}
+
+void MessageScreen::loadReactionUsersTab(int tabIdx) {
+	if (reactionTargetList.empty()) {
+		return;
+	}
+	reactionTabIndex = std::clamp(tabIdx, 0, (int)reactionTargetList.size() - 1);
+	mediaItems.clear();
+	mediaIndex = mediaFirst = 0;
+	mediaStatus = TR("common.loading");
+	mediaResults = std::make_shared<MediaResults>();
+	const auto &emoji = reactionTargetList[reactionTabIndex].emoji;
+	Discord::DiscordClient::getInstance().fetchReactionUsers(
+	    channelId, reactionTargetMsgId, emoji, [result = mediaResults](std::vector<Discord::User> users, bool ok) {
+		    std::lock_guard<std::mutex> lock(result->mutex);
+		    for (const auto &u : users) {
+			    std::string disp = u.global_name.empty() ? u.username : (u.global_name + " (@" + u.username + ")");
+			    result->items.push_back({std::move(disp), u.id, u.username, false});
+		    }
+		    result->success = ok;
+		    result->done = true;
+	    });
+}
+
+void MessageScreen::openGroupMembers() {
+	mediaMode = MediaMode::GROUP_MEMBERS;
+	mediaItems.clear();
+	mediaIndex = mediaFirst = 0;
+	mediaStatus.clear();
+	auto &client = Discord::DiscordClient::getInstance();
+	Discord::Channel ch = client.getChannel(channelId);
+	for (const auto &u : ch.recipients) {
+		std::string disp = u.global_name.empty() ? u.username : (u.global_name + " (@" + u.username + ")");
+		mediaItems.push_back({disp, u.id, u.username, false});
+	}
+	if (mediaItems.empty()) {
+		mediaStatus = TR("media.empty");
+	}
+}
+
+void MessageScreen::openGroupAddMember() {
+	mediaMode = MediaMode::GROUP_ADD_MEMBER;
+	mediaItems.clear();
+	mediaIndex = mediaFirst = 0;
+	mediaStatus.clear();
+	auto &client = Discord::DiscordClient::getInstance();
+	Discord::Channel ch = client.getChannel(channelId);
+	std::set<std::string> existing;
+	for (const auto &r : ch.recipients) {
+		existing.insert(r.id);
+	}
+	for (const auto &rel : client.getRelationships()) {
+		if (rel.type != 1 || existing.count(rel.user.id) > 0) {
+			continue;
+		}
+		std::string disp = rel.user.global_name.empty() ? rel.user.username : rel.user.global_name;
+		mediaItems.push_back({disp, rel.user.id, rel.user.username, false});
+	}
+	if (mediaItems.empty()) {
+		mediaStatus = TR("friends.empty");
+	}
+}
+
+void MessageScreen::openMemberRoles(const Discord::User &user) {
+	mediaMode = MediaMode::MEMBER_ROLES;
+	mediaItems.clear();
+	mediaIndex = mediaFirst = 0;
+	mediaStatus.clear();
+
+	auto &client = Discord::DiscordClient::getInstance();
+	std::lock_guard<std::recursive_mutex> lock(client.getMutex());
+	const Discord::Guild *g = client.getGuildPtr(profileTargetGuildId);
+	if (!g) {
+		mediaStatus = TR("media.empty");
+		return;
+	}
+	Discord::Member mem = client.getMember(profileTargetGuildId, user.id);
+	Discord::UserProfile prof = client.getUserProfile(user.id);
+	std::set<std::string> userRoles(mem.role_ids.begin(), mem.role_ids.end());
+	for (const auto &rid : prof.roleIds) {
+		userRoles.insert(rid);
+	}
+
+	std::vector<Discord::Role> sortedRoles = g->roles;
+	std::sort(sortedRoles.begin(), sortedRoles.end(),
+	          [](const Discord::Role &a, const Discord::Role &b) { return a.position > b.position; });
+	for (const auto &r : sortedRoles) {
+		if (r.id == g->id || r.name == "@everyone") {
+			continue;
+		}
+		bool has = userRoles.count(r.id) > 0;
+		mediaItems.push_back({std::string(has ? "[X] " : "[ ] ") + r.name, r.id, has ? "1" : "0", false});
+	}
+	if (mediaItems.empty()) {
+		mediaStatus = TR("media.empty");
+	}
+}
+
+void MessageScreen::jumpToPresent() {
+	viewingOldHistory = false;
+	isLoading = true;
+	hasMoreHistory = true;
+	auto token = aliveToken;
+	Discord::DiscordClient::getInstance().fetchMessagesAsync(
+	    channelId, 50, [this, token](const std::vector<Discord::Message> &fetched) {
+		    if (!*token) return;
+		    std::lock_guard<std::recursive_mutex> lock(messageMutex);
+		    if (!*token) return;
+		    replaceHistory(fetched);
+		    rebuildLayoutCache();
+		    selectedIndex = std::max(0, (int)messages.size() - 1);
+		    scrollToBottom();
+		    currentScrollY = targetScrollY;
+		    showNewMessageIndicator = false;
+		    newMessageCount = 0;
+		    isLoading = false;
+	    });
+}
+
+void MessageScreen::openCameraCapture() {
+	mediaMode = MediaMode::CLOSED;
+	auto token = aliveToken;
+	cameraCapture = std::make_unique<CameraCapture>([this, token](const std::string &photoPath) {
+		if (!*token || photoPath.empty()) {
+			return;
+		}
+		auto caption = runKeyboard(TR("camera.caption_hint"), "", true, 500);
+		if (caption.button != SWKBD_BUTTON_RIGHT) {
+			return;
+		}
+		uploadResult = std::make_shared<UploadResult>();
+		ScreenManager::getInstance().showToast(TR("media.uploading"));
+		Discord::DiscordClient::getInstance().sendAttachment(
+		    channelId, photoPath, caption.text,
+		    [result = uploadResult](const Discord::Message &msg, bool success, int code) {
+			    std::lock_guard<std::mutex> resultLock(result->mutex);
+			    result->message = msg;
+			    result->success = success;
+			    result->code = code;
+			    result->done = true;
+		    });
+	});
+}
+
+bool MessageScreen::openFirstImageInViewer(const Discord::Message &msg) {
+	for (const auto &a : msg.attachments) {
+		if (isImageAttachment(a)) {
+			std::string disp = attachmentUrl(a);
+			std::string save = a.url.empty() ? disp : a.url;
+			imageViewer = std::make_unique<ImageViewer>(disp, save, a.filename);
+			return true;
+		}
+	}
+	for (const auto &e : msg.embeds) {
+		std::string disp;
+		std::string save;
+		if (!e.gif_url.empty()) {
+			disp = e.gif_url;
+			save = e.gif_url;
+		} else if (!e.image_url.empty()) {
+			disp = e.image_proxy_url.empty() ? e.image_url : e.image_proxy_url;
+			save = e.image_url;
+		} else if (!e.thumbnail_url.empty()) {
+			disp = e.thumbnail_proxy_url.empty() ? e.thumbnail_url : e.thumbnail_proxy_url;
+			save = e.thumbnail_url;
+		}
+		if (!disp.empty()) {
+			imageViewer = std::make_unique<ImageViewer>(disp, save, "");
+			return true;
+		}
+	}
+	return false;
+}
+
+bool MessageScreen::saveFirstAttachmentToSd(const Discord::Message &msg) {
+	std::string url;
+	std::string filename;
+	if (!msg.attachments.empty()) {
+		url = msg.attachments[0].url.empty() ? msg.attachments[0].proxy_url : msg.attachments[0].url;
+		filename = msg.attachments[0].filename;
+	} else {
+		for (const auto &e : msg.embeds) {
+			if (!e.image_url.empty()) {
+				url = e.image_url;
+				break;
+			}
+			if (!e.gif_url.empty()) {
+				url = e.gif_url;
+				break;
+			}
+			if (!e.thumbnail_url.empty()) {
+				url = e.thumbnail_url;
+				break;
+			}
+		}
+	}
+	if (url.empty()) {
+		return false;
+	}
+	ScreenManager::getInstance().showToast(TR("viewer.saving"));
+	Discord::DiscordClient::getInstance().downloadUrlToSd(
+	    url, filename, [](const std::string &, bool ok) {
+		    ScreenManager::getInstance().showToast(TR(ok ? "viewer.saved_toast" : "viewer.save_failed"));
+	    });
+	return true;
 }
 
 } // namespace UI

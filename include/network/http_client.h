@@ -7,6 +7,8 @@
 #include <map>
 #include <string>
 
+#include <vector>
+
 namespace Network {
 
 struct HttpResponse {
@@ -31,6 +33,9 @@ struct HttpRequest {
 	std::string attachmentPath;
 	size_t responseLimit = 0;
 	std::function<size_t(const char *, size_t)> bodyWriter{};
+	std::vector<std::string> attachmentPaths{};
+
+	bool hasAttachments() const { return !attachmentPath.empty() || !attachmentPaths.empty(); }
 };
 
 const std::string &clientProperties();

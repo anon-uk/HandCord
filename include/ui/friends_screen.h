@@ -36,6 +36,9 @@ class FriendsScreen : public Screen {
 	std::vector<std::string> actionLabels;
 	std::vector<std::string> actionIds;
 
+	bool groupDmMode = false;
+	std::vector<std::string> groupDmSelected;
+
 	std::string lastProfileUserId;
 	std::shared_ptr<bool> aliveToken;
 	std::mutex dataMutex;
@@ -49,6 +52,9 @@ class FriendsScreen : public Screen {
 	void openActionMenu();
 	void executeAction(const std::string &action, const Discord::Relationship &rel);
 	void openDmWith(const Discord::User &user);
+	void createSelectedGroupDm();
+	bool isSelectedForGroupDm(const std::string &userId) const;
+	void toggleGroupDmUser(const std::string &userId);
 	void ensureProfileLoaded();
 
 	static constexpr int VISIBLE_ROWS = 5;

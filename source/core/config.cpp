@@ -209,6 +209,7 @@ void Config::load() {
 	}
 
 	loadSettings();
+	loadFavoriteGifs();
 
 	if (accounts.empty()) {
 		currentAccountIndex = -1;
@@ -634,3 +635,95 @@ void Config::deleteTheme(const std::string &name) {
 		saveSettings();
 	}
 }
+
+void Config::loadFavoriteGifs() {
+	std::lock_guard<std::recursive_mutex> lock(mutex);
+	favoriteGifs.clear();
+	std::string path = std::string(CONFIG_DIR_PATH) + "/favorite_gifs.json";
+	std::vector<char> buffer = Utils::File::readFile(path);
+	if (buffer.empty()) {
+		return;
+	}
+	rapidjson::Document doc;
+	doc.Parse(buffer.data());
+	if (doc.HasParseError() || !doc.IsArray()) {
+		return;
+	}
+	for (rapidjson::SizeType i = 0; i < doc.Size(); ++i) {
+		const auto &obj = doc[i];
+		if (!obj.IsObject() || !obj.HasMember("url") || !obj["url"].IsString()) {
+			continue;
+		}
+		FavoriteGif gif;
+		gif.url = obj["url"].GetString();
+		if (obj.HasMember("title") && obj["title"].IsString()) {
+			gif.title = obj["title"].GetString();
+		}
+		if (obj.HasMember("previewUrl") && obj["previewUrl"].IsString()) {
+			gif.previewUrl = obj["previewUrl"].GetString();
+		}
+		if (!gif.url.empty()) {
+			favoriteGifs.push_back(std::move(gif));
+		}
+	}
+}
+
+void Config::saveFavoriteGifs() {
+	std::lock_guard<std::recursive_mutex> lock(mutex);
+	rapidjson::StringBuffer s;
+	rapidjson::Writer<rapidjson::StringBuffer> writer(s);
+	writer.StartArray();
+	for (const auto &gif : favoriteGifs) {
+		writer.StartObject();
+		writer.Key("title");
+		writer.String(gif.title.c_str());
+		writer.Key("url");
+		writer.String(gif.url.c_str());
+		writer.Key("previewUrl");
+		writer.String(gif.previewUrl.c_str());
+		writer.EndObject();
+	}
+	writer.EndArray();
+	std::string path = std::string(CONFIG_DIR_PATH) + "/favorite_gifs.json";
+	Utils::File::writeFile(path, s.GetString());
+}
+
+std::vector<Config::FavoriteGif> Config::getFavoriteGifs() const {
+	std::lock_guard<std::recursive_mutex> lock(mutex);
+	return favoriteGifs;
+}
+
+bool Config::isFavoriteGif(const std::string &url) const {
+	std::lock_guard<std::recursive_mutex> lock(mutex);
+	for (const auto &gif : favoriteGifs) {
+		if (gif.url == url) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool Config::toggleFavoriteGif(const std::string &title, const std::string &url, const std::string &previewUrl) {
+	if (url.empty()) {
+		return false;
+	}
+	std::lock_guard<std::recursive_mutex> lock(mutex);
+	for (auto it = favoriteGifs.begin(); it != favoriteGifs.end(); ++it) {
+		if (it->url == url) {
+			favoriteGifs.erase(it);
+			saveFavoriteGifs();
+			return false;
+		}
+	}
+	if (favoriteGifs.size() >= 64) {
+		favoriteGifs.pop_back();
+	}
+	FavoriteGif gif;
+	gif.title = title;
+	gif.url = url;
+	gif.previewUrl = previewUrl;
+	favoriteGifs.insert(favoriteGifs.begin(), std::move(gif));
+	saveFavoriteGifs();
+	return true;
+}
+

@@ -1,7 +1,7 @@
 # HandCord
 ![License](https://img.shields.io/badge/license-GPLv3-green)
 ![Platform](https://img.shields.io/badge/platform-Nintendo%203DS-red)
-![Version](https://img.shields.io/badge/version-1.0.0-5865F2)
+![Version](https://img.shields.io/badge/version-1.1.0-5865F2)
 
 Full-featured Discord client for Nintendo 3DS, forked from and expanding upon [TriCord](https://github.com/2b-zipper/TriCord).
 
@@ -22,13 +22,13 @@ This software is provided **"as is"**, and you use it at your own risk. The use 
 
 ## Features
 - **Authentication & Multi-Account**: QR code login, email/phone + password with 2FA/SMS, `token.txt`, and instant account switching
-- **Full Chat Experience**: Markdown, replies with **Jump to Reply**, edits, deletes, **Message Forwarding**, **Pin / Unpin & Pinned Messages viewer**, **In-channel & Server Message Search**, spoilers, interactive bot components & modals, and reactions
-- **Auto-Playing GIFs & Rich Media**: Inline auto-playing GIFs for Discord CDN attachments, Tenor, Giphy, Klipy, Imgur `.gifv`, and MP4/WebM `gifv` loops, plus built-in FFmpeg video & audio playback (H.264/MPEG-4/VP8/VP9/AAC/MP3/Opus/Vorbis/FLAC/WAV) and SD card file uploads
-- **Friends & Direct Messages**: Dedicated **Friends** screen (`Online`, `All`, `Pending`, `Blocked`), Send/Accept/Decline friend requests, Remove/Block/Unblock users, Start new DMs, and Close DMs
-- **Polls & Expressions**: Vote on polls, **Create Polls** directly from the `+` composer, GIF search picker, server emojis, and animated APNG/Lottie stickers
-- **Server, Channel & Thread Management**: Server folders, **Member List** (sorted by online status), **Create / View / Join / Leave Threads**, **Join Server via Invite**, **Create Invite**, **Leave Server**, and per-server/per-channel mute & notification settings
-- **Profiles, Custom Status & Inbox**: **Custom Status** text, full **User Profile** viewer (bio, pronouns, accent banner, role chips, mutual servers, DM/Friend/Block actions), `@mention` & `#channel` composer pickers, and **Mentions Inbox** with one-tap jump to message
-- **Voice Chat & Calls**: Voice channels and DM calls with Opus audio, DAVE E2EE, WebRTC echo cancellation, mic gain, and per-user volume controls
+- **Full Chat Experience**: Markdown, replies with **Jump to Reply**, **Jump to Present**, **Quote & Copy to Draft**, edits, deletes, **Message Forwarding**, **Pin / Unpin & Pinned Messages viewer**, **In-channel & Server Message Search**, **Who Reacted** viewer, **In-Chat Invite Cards**, **Slowmode countdown** & **NSFW channel age-gate**, spoilers, interactive bot components & modals, and **Slash Commands (`/commands`)**
+- **Auto-Playing GIFs, Viewer & Rich Media**: Inline auto-playing GIFs for Discord CDN attachments, Tenor, Giphy, Klipy, Imgur `.gifv`, and MP4/WebM `gifv` loops; **Animated User Avatars & Server Icons**; **Fullscreen Image Viewer** (zoom/pan) & **Save to SD Card** (`sdmc:/3ds/HandCord/downloads/`); **Multi-File Uploads (up to 4 files)**; **3DS Camera → Send Photo**; built-in FFmpeg video & audio playback (H.264/MPEG-4/VP8/VP9/AAC/MP3/Opus/Vorbis/FLAC/WAV)
+- **Voice Messages & Voice Chat**: **Record & Send Voice Messages** (Ogg/Opus from 3DS mic up to 30s) with **Waveform Display** in chat, plus live Voice Channels & DM Calls with Opus audio, DAVE E2EE, WebRTC echo cancellation, mic gain, and per-user volume controls
+- **Friends, Group DMs & Direct Messages**: Dedicated **Friends** screen (`Online`, `All`, `Pending`, `Blocked`), Send/Accept/Decline friend requests, Remove/Block/Unblock users, **Create Group DMs** (multi-select friends), **Group DM Management** (view/add/remove members, rename), Start new DMs, and Close DMs
+- **Polls & Expressions**: Vote on polls, **Create Polls** directly from the `+` composer, **Trending GIFs & Saved GIF Favorites** picker, server emojis, and animated APNG/Lottie stickers
+- **Server, Channel, Thread & Moderation Tools**: **Quick Switcher** (`Y` in Server/Channel list or Hamburger Menu), Server folders, **Member List**, **Create / View / Join / Leave Threads**, **Join Server via Invite**, **Create Invite**, **Leave Server**, **Server Moderation** (Kick, Ban, 10m Timeout, Manage Member Roles, Edit Channel Topic), and per-server/per-channel mute & notification settings
+- **Own Profile, Custom Status & Inbox**: **Edit Own Profile** (display name, bio, pronouns, upload avatar from SD card), **Per-Server Nickname** editing, **Custom Status** text, full **User Profile** viewer (bio, pronouns, accent banner, role chips, mutual servers, DM/Friend/Block/Moderation actions), `@mention` & `#channel` composer pickers, and **Mentions Inbox** with one-tap jump to message
 - **Customizable UI**: Dark, Light, and custom JSON [themes](THEME_FORMAT.md), optional 800 px wide top screen mode, and multi-language support
 
 ## Custom Themes
@@ -68,24 +68,25 @@ Account information is stored in `sdmc:/3ds/HandCord/accounts`. **Although this 
 ## Usage
 
 **Navigation (Global)**
-- **Select**: Open the Hamburger Menu (**Servers**, **Friends**, **Mentions Inbox**, **Join Server**, **Settings**, **About HandCord**, plus Account Switcher & **Status / Custom Status** via **Y** on the account card)
+- **Select**: Open the Hamburger Menu (**Quick Switcher**, **Servers**, **Friends**, **Mentions Inbox**, **Join Server**, **Settings**, **About HandCord**, plus Account Switcher, **Status / Custom Status** via **Y**, and **Edit Profile / Upload Avatar** via **X** on the account card)
 - **Start**: Exit the app | **L+R**: Debug Log | **R+L**: Stats Overlay
 
 **DM / Server / Channel List**
-- **D-Pad**: Navigate | **A**: Select | **B**: Back
-- **X**: Context menu (Servers: Mute, Notifications, Mark Read, **Join Server**, **Leave Server**; Channels: **Pinned Messages**, **Search**, **Members**, **Threads**, **Create Thread**, **Create Invite**, Mute; DMs: **Pinned Messages**, **Search**, **Close DM**)
+- **D-Pad**: Navigate | **A**: Select | **B**: Back | **Y**: **Quick Switcher** (or mute mic during a voice call)
+- **X**: Context menu (Servers: Mute, Notifications, Mark Read, **Change Nickname**, **Join Server**, **Leave Server**; Channels: **Pinned Messages**, **Search**, **Members**, **Threads**, **Create Thread**, **Create Invite**, Mute; DMs: **Pinned Messages**, **Search**, **Close DM**)
 
 **Message View**
-- **D-Pad**: Scroll | **B**: Back | **Y**: Type message
-- **X**: Message menu (**Reply**, **Jump to Reply**, **Forward Message**, **Pin / Unpin**, **Start Thread**, **View Profile**, **React**, **Play media**, **Edit**, **Delete**)
-- Tap **+** (or hold **L + Y**): Composer & Tools (**GIFs**, **Emoji & Stickers**, **Attach File**, **Mention @User**, **Link #Channel**, **Create Poll**, and **Channel Tools** → Pinned Messages, Search Messages, Members, Threads, Create Invite)
-- Toggle **GIF autoplay** and **Media playback** under **Settings → Chat**, and **800 px top screen** under **Settings → Appearance**.
+- **D-Pad**: Scroll | **B**: Back | **Y**: Type message | **R**: **Jump to Present** (when viewing older history)
+- **A**: React, play video/audio/voice message, interact with polls/buttons, or open images in the **Fullscreen Image Viewer** (**L/R**: Zoom, **Circle Pad / D-Pad**: Pan, **X**: Reset, **Y**: Save to SD card)
+- **X**: Message menu (**View Image**, **Save to SD Card**, **Join Invite Server**, **Reply**, **Quote Message**, **Copy to Draft**, **Jump to Reply**, **Forward Message**, **Who Reacted**, **Pin / Unpin**, **Start Thread**, **View Profile** [with Moderation & Role Management], **React**, **Play media**, **Edit**, **Delete**)
+- Tap **+** (or hold **L + Y**): Composer & Tools (**GIFs** [Trending + Favorites via **L/R**, Star via **X**, Search via **Y**], **Emoji & Stickers**, **Attach File** [queue up to 4 files via **X**, send all via **Y**], **Take Photo (3DS Camera)**, **Voice Message**, **Slash Commands**, **Mention @User**, **Link #Channel**, **Create Poll**, and **Channel Tools** → Jump to Present, Pinned Messages, Search, Group DM Members/Add/Rename, Members, Threads, Create Invite, Change Nickname, Edit Channel Topic)
+- Toggle **GIF autoplay** (also enables animated avatars & server icons) and **Media playback** under **Settings → Chat**, and **800 px top screen** under **Settings → Appearance**.
 
 **Friends & Mentions Inbox**
-- **Friends**: **L / R** switches tabs (`Online`, `All`, `Pending`, `Blocked`), **A** messages/accepts/unblocks, **X** opens user actions, **Y** adds a friend by username.
+- **Friends**: **L / R** switches tabs (`Online`, `All`, `Pending`, `Blocked`), **A** messages/accepts/unblocks (or toggles selection in Group DM mode), **X** opens user actions, **Y** adds a friend by username (or creates Group DM when in Group DM mode). Tap **+ Group** on the bottom bar to create a Group DM.
 - **Mentions Inbox**: **A** jumps straight to the mentioned message in its channel, **Y** refreshes.
 
-Config & Logs: `sdmc:/3ds/HandCord/settings.json` and `sdmc:/3ds/HandCord/handcord.log`
+Config, Downloads & Logs: `sdmc:/3ds/HandCord/settings.json`, `sdmc:/3ds/HandCord/downloads/`, and `sdmc:/3ds/HandCord/handcord.log`
 
 ## Building from Source
 

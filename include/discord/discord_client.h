@@ -200,7 +200,12 @@ class DiscordClient {
 	                 const std::string &nonce = "");
 	void sendAttachment(const std::string &channelId, const std::string &path, const std::string &caption,
 	                    SendMessageCallback cb);
+	void sendAttachments(const std::string &channelId, const std::vector<std::string> &paths,
+	                     const std::string &caption, SendMessageCallback cb);
+	void sendVoiceMessage(const std::string &channelId, const std::vector<uint8_t> &oggData, double durationSecs,
+	                      const std::string &waveformBase64, SendMessageCallback cb);
 	void searchGifs(const std::string &query, std::function<void(std::vector<GifResult>, bool)> cb);
+	void fetchTrendingGifs(std::function<void(std::vector<GifResult>, bool)> cb);
 	void sendSticker(const std::string &channelId, const std::string &stickerId, SendMessageCallback cb,
 	                 const std::string &nonce);
 	void fetchGuildStickers(const std::string &guildId, std::function<void(std::vector<Sticker>, bool)> cb);
@@ -218,6 +223,11 @@ class DiscordClient {
 	void sendComponentInteraction(const Message &msg, const MessageControl &control,
 	                              const std::vector<std::string> &values, const std::string &nonce, SuccessCallback cb);
 	void sendModalSubmit(const Modal &modal, const std::string &nonce, SuccessCallback cb);
+	void fetchApplicationCommands(const std::string &guildId,
+	                              std::function<void(std::vector<ApplicationCommand>, bool)> cb);
+	void sendSlashCommand(const std::string &channelId, const std::string &guildId, const ApplicationCommand &cmd,
+	                      const std::vector<std::pair<std::string, std::string>> &optionValues,
+	                      const std::string &nonce, SuccessCallback cb);
 	void fetchGuildDetails(const std::string &guildId, std::function<void(bool)> cb = nullptr);
 	void fetchUserProfile(const std::string &userId);
 	void fetchFullUserProfile(const std::string &userId, const std::string &guildId,
@@ -229,7 +239,7 @@ class DiscordClient {
 	void requestGuildMemberList(const std::string &guildId, const std::string &query = "", int limit = 100);
 	std::vector<Member> getGuildMembers(const std::string &guildId);
 
-	// Friends & Relationships
+	// Friends, Relationships & Group DMs
 	std::vector<Relationship> getRelationships();
 	int getPendingIncomingFriendCount();
 	int getRelationshipType(const std::string &userId);
@@ -240,8 +250,18 @@ class DiscordClient {
 	void blockUser(const std::string &userId, SuccessCallback cb);
 	void openOrCreateDM(const std::string &userId, std::function<void(const Channel &, bool)> cb);
 	void closeDM(const std::string &channelId, SuccessCallback cb);
+	void createGroupDM(const std::vector<std::string> &recipientIds, std::function<void(const Channel &, bool)> cb);
+	void addGroupDMRecipient(const std::string &channelId, const std::string &userId, SuccessCallback cb);
+	void removeGroupDMRecipient(const std::string &channelId, const std::string &userId, SuccessCallback cb);
+	void renameGroupDM(const std::string &channelId, const std::string &name, SuccessCallback cb);
 
-	// Pins, Search, Forward, Poll Creation, Mentions Inbox
+	// Own Profile & Nickname
+	void updateMyProfile(const std::string &displayName, const std::string &bio, const std::string &pronouns,
+	                     SuccessCallback cb);
+	void updateMyAvatar(const std::string &imagePath, SuccessCallback cb);
+	void updateMyServerNickname(const std::string &guildId, const std::string &nickname, SuccessCallback cb);
+
+	// Pins, Search, Forward, Poll Creation, Mentions Inbox, Reactions, Downloads
 	void fetchPinnedMessages(const std::string &channelId, MessagesCallback cb);
 	void pinMessage(const std::string &channelId, const std::string &messageId, SuccessCallback cb);
 	void unpinMessage(const std::string &channelId, const std::string &messageId, SuccessCallback cb);
@@ -252,15 +272,29 @@ class DiscordClient {
 	void createPoll(const std::string &channelId, const std::string &question, const std::vector<std::string> &answers,
 	                int durationHours, bool allowMultiselect, SendMessageCallback cb);
 	void fetchRecentMentions(MessagesCallback cb);
+	void fetchReactionUsers(const std::string &channelId, const std::string &messageId, const Emoji &emoji,
+	                        std::function<void(std::vector<User>, bool)> cb);
+	void downloadUrlToSd(const std::string &url, const std::string &filename,
+	                     std::function<void(const std::string &savedPath, bool success)> cb);
 
-	// Threads & Invites & Guild actions
+	// Threads & Invites & Guild/Moderation actions
 	void createThread(const std::string &channelId, const std::string &name, const std::string &messageId,
 	                  const std::string &initialContent, std::function<void(const Channel &, bool)> cb);
 	void joinThread(const std::string &threadId, SuccessCallback cb);
 	void leaveThread(const std::string &threadId, SuccessCallback cb);
+	void fetchInviteInfo(const std::string &code, std::function<void(const InviteInfo &, bool)> cb = nullptr);
+	InviteInfo getCachedInviteInfo(const std::string &code);
 	void acceptInvite(const std::string &inviteCodeOrUrl, std::function<void(const InviteInfo &, bool)> cb);
 	void createInvite(const std::string &channelId, int maxAgeSeconds, std::function<void(const std::string &, bool)> cb);
 	void leaveGuild(const std::string &guildId, SuccessCallback cb);
+	bool hasGuildPermission(const std::string &guildId, uint64_t perm);
+	bool hasChannelPermission(const std::string &channelId, uint64_t perm);
+	void kickMember(const std::string &guildId, const std::string &userId, SuccessCallback cb);
+	void banMember(const std::string &guildId, const std::string &userId, SuccessCallback cb);
+	void timeoutMember(const std::string &guildId, const std::string &userId, int minutes, SuccessCallback cb);
+	void editChannelTopic(const std::string &channelId, const std::string &topic, SuccessCallback cb);
+	void toggleMemberRole(const std::string &guildId, const std::string &userId, const std::string &roleId, bool add,
+	                      SuccessCallback cb);
 
 	void triggerTypingIndicator(const std::string &channelId);
 	std::vector<TypingUser> getTypingUsers(const std::string &channelId);
@@ -539,6 +573,8 @@ class DiscordClient {
 	// The gateway is the only source of these: REST history never returns them.
 	std::map<std::string, std::vector<Message>> ephemeralMessages;
 	std::map<std::string, UserProfile> profileCache;
+	std::map<std::string, InviteInfo> inviteCache;
+	std::set<std::string> inviteFetching;
 };
 
 } // namespace Discord

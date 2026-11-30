@@ -31,9 +31,29 @@ struct InviteInfo {
 	std::string code;
 	std::string guildId;
 	std::string guildName;
+	std::string guildIcon;
 	std::string channelName;
 	int memberCount = 0;
 	int presenceCount = 0;
+	bool loaded = false;
+	bool failed = false;
+};
+
+struct ApplicationCommandOption {
+	std::string name;
+	std::string description;
+	int type = 3; // 3=STRING, 4=INTEGER, 5=BOOLEAN, 6=USER, 7=CHANNEL, 8=ROLE, 10=NUMBER
+	bool required = false;
+	std::vector<std::pair<std::string, std::string>> choices; // name -> value
+};
+
+struct ApplicationCommand {
+	std::string id;
+	std::string applicationId;
+	std::string name;
+	std::string description;
+	std::string version;
+	std::vector<ApplicationCommandOption> options;
 };
 
 struct Overwrite {
@@ -66,6 +86,8 @@ struct Channel {
 	bool viewable = false;
 	std::string topic;
 	int message_count = 0;
+	int rateLimitPerUser = 0;
+	bool nsfw = false;
 	std::string last_message_id;
 	std::string owner_id;
 	std::string owner_name;
@@ -80,10 +102,15 @@ struct Channel {
 };
 
 namespace Permissions {
+const uint64_t KICK_MEMBERS = 1ULL << 1;
+const uint64_t BAN_MEMBERS = 1ULL << 2;
 const uint64_t ADMINISTRATOR = 1ULL << 3;
-const uint64_t MANAGE_MESSAGES = 1ULL << 13;
+const uint64_t MANAGE_CHANNELS = 1ULL << 4;
 const uint64_t VIEW_CHANNEL = 1ULL << 10;
 const uint64_t SEND_MESSAGES = 1ULL << 11;
+const uint64_t MANAGE_MESSAGES = 1ULL << 13;
+const uint64_t MANAGE_ROLES = 1ULL << 28;
+const uint64_t MODERATE_MEMBERS = 1ULL << 40;
 } // namespace Permissions
 
 struct Role {
@@ -211,6 +238,8 @@ struct Attachment {
 	int size = 0;
 	int width = 0;
 	int height = 0;
+	double durationSecs = 0.0;
+	std::string waveform;
 	std::string content_type;
 	bool spoiler = false;
 };
@@ -406,6 +435,7 @@ struct Message {
 
 	// The types Discord renders as their content rather than as a system line.
 	bool showsContent() const { return type == 0 || type == 19 || type == 20 || type == 23 || type == 26; }
+	bool isVoiceMessage() const { return (flags & (1 << 13)) != 0; }
 	bool isComponentsV2() const { return flags & (1 << 15); }
 	bool isEphemeral() const { return flags & (1 << 6); }
 	bool isThinking() const { return flags & (1 << 7); }

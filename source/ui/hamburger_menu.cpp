@@ -6,9 +6,14 @@
 #include "discord/discord_client.h"
 #include "ui/image_manager.h"
 #include "ui/screen_manager.h"
+#include "utils/redraw.h"
 #include "utils/utf8_utils.h"
 #include <3ds.h>
+#include <algorithm>
+#include <cctype>
 #include <citro2d.h>
+#include <dirent.h>
+#include <sys/stat.h>
 #include <vector>
 
 namespace UI {
@@ -23,6 +28,7 @@ HamburgerMenu::HamburgerMenu()
 
 void HamburgerMenu::refreshStrings() {
 	items.clear();
+	items.push_back({TR("menu.quick_switcher"), MenuItemType::QUICK_SWITCH});
 	items.push_back({TR("menu.servers"), MenuItemType::SERVER_LIST});
 	items.push_back({TR("menu.friends"), MenuItemType::FRIENDS});
 	items.push_back({TR("menu.inbox"), MenuItemType::INBOX});
@@ -46,8 +52,24 @@ void HamburgerMenu::open() {
 	}
 }
 
+void HamburgerMenu::openQuickSwitcher() {
+	quickQuery.clear();
+	quickIndex = 0;
+	quickScroll = 0;
+	slideProgress = 0.0f;
+	state = State::QUICK_SWITCHER;
+	promptQuickQuery();
+	rebuildQuickResults();
+	Utils::requestRedraw();
+}
+
 void HamburgerMenu::close() {
 	if (state != State::CLOSED) {
+		if (state == State::QUICK_SWITCHER || state == State::EDIT_PROFILE || state == State::AVATAR_PICKER) {
+			state = State::CLOSED;
+			slideProgress = 0.0f;
+			return;
+		}
 		state = State::CLOSING;
 		if (state != State::ACCOUNT_SELECTION) {
 			accountSelectionIndex = 0;
@@ -64,6 +86,136 @@ void HamburgerMenu::reset() {
 	accountCardSelected = false;
 	accountSelectionIndex = 0;
 	accountScrollOffset = 0;
+}
+
+void HamburgerMenu::promptQuickQuery() {
+	SwkbdState swkbd;
+	char buf[96] = {0};
+	swkbdInit(&swkbd, SWKBD_TYPE_NORMAL, 2, sizeof(buf) - 1);
+	swkbdSetHintText(&swkbd, TR("quick_switcher.hint").c_str());
+	if (!quickQuery.empty()) {
+		swkbdSetInitialText(&swkbd, quickQuery.c_str());
+	}
+	swkbdSetButton(&swkbd, SWKBD_BUTTON_LEFT, TR("common.cancel").c_str(), false);
+	swkbdSetButton(&swkbd, SWKBD_BUTTON_RIGHT, TR("common.search").c_str(), true);
+	if (swkbdInputText(&swkbd, buf, sizeof(buf)) == SWKBD_BUTTON_RIGHT) {
+		quickQuery = buf;
+		quickIndex = 0;
+		quickScroll = 0;
+	}
+	Utils::requestRedraw();
+}
+
+void HamburgerMenu::rebuildQuickResults() {
+	quickResults.clear();
+	std::string qLower = quickQuery;
+	std::transform(qLower.begin(), qLower.end(), qLower.begin(),
+	               [](unsigned char c) { return (char)std::tolower(c); });
+
+	auto matches = [&](const std::string &a, const std::string &b) {
+		if (qLower.empty()) {
+			return true;
+		}
+		std::string combo = a + " " + b;
+		std::transform(combo.begin(), combo.end(), combo.begin(),
+		               [](unsigned char c) { return (char)std::tolower(c); });
+		return combo.find(qLower) != std::string::npos;
+	};
+
+	auto &client = Discord::DiscordClient::getInstance();
+	std::lock_guard<std::recursive_mutex> lock(client.getMutex());
+
+	for (const auto &dm : client.getPrivateChannels()) {
+		std::string name = dm.name;
+		if (name.empty() && !dm.recipients.empty()) {
+			name = dm.recipients[0].global_name.empty() ? dm.recipients[0].username : dm.recipients[0].global_name;
+		}
+		if (name.empty()) {
+			continue;
+		}
+		std::string sub = (dm.type == 3) ? TR("group_dm.label") : TR("server.direct_messages");
+		if (matches(name, sub)) {
+			quickResults.push_back({"@ " + name, sub, "DM", dm.id, dm.type});
+		}
+		if (quickResults.size() >= 80) {
+			return;
+		}
+	}
+
+	for (const auto &g : client.getGuilds()) {
+		if (matches(g.name, "")) {
+			quickResults.push_back({g.name, TR("quick_switcher.server"), g.id, "", -1});
+		}
+		for (const auto &ch : g.channels) {
+			if (!ch.viewable) {
+				continue;
+			}
+			if (ch.type != 0 && ch.type != 5 && ch.type != 15 && ch.type != 16) {
+				continue;
+			}
+			if (matches(ch.name, g.name)) {
+				quickResults.push_back({"#" + ch.name, g.name, g.id, ch.id, ch.type});
+			}
+			if (quickResults.size() >= 80) {
+				return;
+			}
+		}
+	}
+}
+
+void HamburgerMenu::loadAvatarDirectory(const std::string &dir) {
+	avatarBrowserDir = dir;
+	avatarFiles.clear();
+	avatarFileIndex = 0;
+	avatarFileScroll = 0;
+
+	DIR *d = opendir(dir.c_str());
+	if (!d) {
+		return;
+	}
+	struct dirent *ent;
+	std::vector<AvatarFileEntry> dirs;
+	std::vector<AvatarFileEntry> imgs;
+	while ((ent = readdir(d)) != nullptr) {
+		std::string name = ent->d_name;
+		if (name == "." || name == "..") {
+			continue;
+		}
+		std::string full = dir;
+		if (!full.empty() && full.back() != '/') {
+			full += '/';
+		}
+		full += name;
+
+		struct stat st = {0};
+		if (stat(full.c_str(), &st) != 0) {
+			continue;
+		}
+		if (S_ISDIR(st.st_mode)) {
+			dirs.push_back({name + "/", full, true});
+		} else {
+			std::string lower = name;
+			std::transform(lower.begin(), lower.end(), lower.begin(),
+			               [](unsigned char c) { return (char)std::tolower(c); });
+			auto endsWith = [&](const char *ext) {
+				size_t el = strlen(ext);
+				return lower.size() > el && lower.compare(lower.size() - el, el, ext) == 0;
+			};
+			if (endsWith(".png") || endsWith(".jpg") || endsWith(".jpeg") || endsWith(".gif") || endsWith(".webp")) {
+				imgs.push_back({name, full, false});
+			}
+		}
+	}
+	closedir(d);
+
+	std::sort(dirs.begin(), dirs.end(), [](const auto &a, const auto &b) { return a.name < b.name; });
+	std::sort(imgs.begin(), imgs.end(), [](const auto &a, const auto &b) { return a.name < b.name; });
+	for (auto &e : dirs) {
+		avatarFiles.push_back(std::move(e));
+	}
+	for (auto &e : imgs) {
+		avatarFiles.push_back(std::move(e));
+	}
 }
 
 void HamburgerMenu::update() {
@@ -118,6 +270,9 @@ void HamburgerMenu::update() {
 
 				ScreenManager &sm = ScreenManager::getInstance();
 				switch (item.type) {
+				case MenuItemType::QUICK_SWITCH:
+					openQuickSwitcher();
+					return;
 				case MenuItemType::SERVER_LIST:
 					sm.setSelectedGuildId("");
 					sm.setScreen(ScreenType::GUILD_LIST);
@@ -166,6 +321,12 @@ void HamburgerMenu::update() {
 					close();
 					return;
 				}
+			}
+		} else if (kDown & KEY_X) {
+			if (accountCardSelected) {
+				profileMenuIndex = 0;
+				state = State::EDIT_PROFILE;
+				return;
 			}
 		} else if (kDown & KEY_Y) {
 			if (accountCardSelected) {
@@ -289,7 +450,7 @@ void HamburgerMenu::update() {
 	} else if (state == State::STATUS_SELECTION) {
 		u32 kDown = hidKeysDown();
 		if (kDown & KEY_DOWN) {
-			if (statusSelectionIndex < 4) {
+			if (statusSelectionIndex < 5) {
 				statusSelectionIndex++;
 			}
 		} else if (kDown & KEY_UP) {
@@ -299,6 +460,11 @@ void HamburgerMenu::update() {
 		} else if (kDown & KEY_B) {
 			state = State::OPEN;
 		} else if (kDown & KEY_A) {
+			if (statusSelectionIndex == 5) {
+				profileMenuIndex = 0;
+				state = State::EDIT_PROFILE;
+				return;
+			}
 			if (statusSelectionIndex == 4) {
 				SwkbdState swkbd;
 				char buf[129] = {0};
@@ -340,6 +506,150 @@ void HamburgerMenu::update() {
 			Discord::DiscordClient::getInstance().updatePresence(newStatus);
 			state = State::OPEN;
 		}
+	} else if (state == State::QUICK_SWITCHER) {
+		u32 kDown = hidKeysDown();
+		const int maxVis = 6;
+		if (kDown & KEY_B) {
+			state = State::CLOSED;
+			slideProgress = 0.0f;
+			return;
+		} else if (kDown & KEY_Y) {
+			promptQuickQuery();
+			rebuildQuickResults();
+		} else if ((kDown & KEY_DOWN) && !quickResults.empty()) {
+			if (quickIndex < (int)quickResults.size() - 1) {
+				quickIndex++;
+				if (quickIndex >= quickScroll + maxVis) {
+					quickScroll = quickIndex - maxVis + 1;
+				}
+			}
+		} else if ((kDown & KEY_UP) && !quickResults.empty()) {
+			if (quickIndex > 0) {
+				quickIndex--;
+				if (quickIndex < quickScroll) {
+					quickScroll = quickIndex;
+				}
+			}
+		} else if ((kDown & KEY_A) && quickIndex >= 0 && quickIndex < (int)quickResults.size()) {
+			QuickEntry entry = quickResults[quickIndex];
+			state = State::CLOSED;
+			slideProgress = 0.0f;
+
+			auto &client = Discord::DiscordClient::getInstance();
+			auto &sm = ScreenManager::getInstance();
+			client.setSelectedGuildId(entry.guildId);
+			sm.setSelectedGuildId(entry.guildId);
+			if (entry.channelType == -1 || entry.channelId.empty()) {
+				sm.setScreen(ScreenType::GUILD_LIST);
+			} else if (entry.channelType == 15 || entry.channelType == 16) {
+				sm.setForumChannelId(entry.channelId);
+				sm.setScreen(ScreenType::FORUM_CHANNEL);
+			} else {
+				client.setSelectedChannelId(entry.channelId);
+				sm.setScreen(ScreenType::MESSAGES);
+			}
+			return;
+		}
+	} else if (state == State::EDIT_PROFILE) {
+		u32 kDown = hidKeysDown();
+		if (kDown & KEY_B) {
+			state = (slideProgress > 0.5f) ? State::OPEN : State::CLOSED;
+			return;
+		} else if (kDown & KEY_UP) {
+			if (profileMenuIndex > 0) {
+				profileMenuIndex--;
+			}
+		} else if (kDown & KEY_DOWN) {
+			if (profileMenuIndex < 3) {
+				profileMenuIndex++;
+			}
+		} else if (kDown & KEY_A) {
+			auto &client = Discord::DiscordClient::getInstance();
+			Discord::User me = client.getCurrentUser();
+			Discord::UserProfile prof = client.getUserProfile(me.id);
+			if (profileMenuIndex == 3) {
+				loadAvatarDirectory("sdmc:/");
+				state = State::AVATAR_PICKER;
+				return;
+			}
+			SwkbdState swkbd;
+			char buf[200] = {0};
+			swkbdInit(&swkbd, SWKBD_TYPE_NORMAL, 2, sizeof(buf) - 1);
+			if (profileMenuIndex == 0) {
+				swkbdSetHintText(&swkbd, TR("profile.edit_display_name").c_str());
+				if (!me.global_name.empty()) {
+					swkbdSetInitialText(&swkbd, me.global_name.c_str());
+				}
+			} else if (profileMenuIndex == 1) {
+				swkbdSetHintText(&swkbd, TR("profile.edit_bio").c_str());
+				if (!prof.bio.empty()) {
+					swkbdSetInitialText(&swkbd, prof.bio.c_str());
+				}
+			} else {
+				swkbdSetHintText(&swkbd, TR("profile.edit_pronouns").c_str());
+				if (!prof.pronouns.empty()) {
+					swkbdSetInitialText(&swkbd, prof.pronouns.c_str());
+				}
+			}
+			swkbdSetButton(&swkbd, SWKBD_BUTTON_LEFT, TR("common.cancel").c_str(), false);
+			swkbdSetButton(&swkbd, SWKBD_BUTTON_RIGHT, TR("common.save").c_str(), true);
+			if (swkbdInputText(&swkbd, buf, sizeof(buf)) == SWKBD_BUTTON_RIGHT) {
+				std::string val(buf);
+				std::string dn = (profileMenuIndex == 0) ? val : "__UNCHANGED__";
+				std::string bio = (profileMenuIndex == 1) ? val : "__UNCHANGED__";
+				std::string pr = (profileMenuIndex == 2) ? val : "__UNCHANGED__";
+				client.updateMyProfile(dn, bio, pr, [](bool ok) {
+					ScreenManager::getInstance().showToast(TR(ok ? "profile.updated" : "profile.update_failed"));
+				});
+			}
+			Utils::requestRedraw();
+		}
+	} else if (state == State::AVATAR_PICKER) {
+		u32 kDown = hidKeysDown();
+		const int maxVis = 6;
+		if (kDown & KEY_B) {
+			if (avatarBrowserDir != "sdmc:/" && avatarBrowserDir.size() > 6) {
+				std::string parent = avatarBrowserDir;
+				if (!parent.empty() && parent.back() == '/') {
+					parent.pop_back();
+				}
+				size_t slash = parent.find_last_of('/');
+				if (slash != std::string::npos && slash >= 5) {
+					parent = parent.substr(0, slash + 1);
+				} else {
+					parent = "sdmc:/";
+				}
+				loadAvatarDirectory(parent);
+			} else {
+				state = State::EDIT_PROFILE;
+			}
+			return;
+		} else if ((kDown & KEY_UP) && !avatarFiles.empty()) {
+			if (avatarFileIndex > 0) {
+				avatarFileIndex--;
+				if (avatarFileIndex < avatarFileScroll) {
+					avatarFileScroll = avatarFileIndex;
+				}
+			}
+		} else if ((kDown & KEY_DOWN) && !avatarFiles.empty()) {
+			if (avatarFileIndex < (int)avatarFiles.size() - 1) {
+				avatarFileIndex++;
+				if (avatarFileIndex >= avatarFileScroll + maxVis) {
+					avatarFileScroll = avatarFileIndex - maxVis + 1;
+				}
+			}
+		} else if ((kDown & KEY_A) && avatarFileIndex >= 0 && avatarFileIndex < (int)avatarFiles.size()) {
+			const auto entry = avatarFiles[avatarFileIndex];
+			if (entry.isDir) {
+				loadAvatarDirectory(entry.fullPath);
+			} else {
+				ScreenManager::getInstance().showToast(TR("profile.uploading_avatar"));
+				Discord::DiscordClient::getInstance().updateMyAvatar(entry.fullPath, [](bool ok) {
+					ScreenManager::getInstance().showToast(TR(ok ? "profile.avatar_updated" : "profile.update_failed"));
+				});
+				state = State::EDIT_PROFILE;
+			}
+		}
 	}
 }
 
@@ -353,20 +663,22 @@ void HamburgerMenu::render() {
 
 	drawOverlay(0.96f);
 
-	u32 menuBg = ScreenManager::colorBackgroundDark();
-	u8 r = (menuBg >> 0) & 0xFF;
-	u8 g = (menuBg >> 8) & 0xFF;
-	u8 b = (menuBg >> 16) & 0xFF;
-	u32 glassBg = C2D_Color32(r, g, b, 240);
+	if (state != State::QUICK_SWITCHER && state != State::EDIT_PROFILE && state != State::AVATAR_PICKER) {
+		u32 menuBg = ScreenManager::colorBackgroundDark();
+		u8 r = (menuBg >> 0) & 0xFF;
+		u8 g = (menuBg >> 8) & 0xFF;
+		u8 b = (menuBg >> 16) & 0xFF;
+		u32 glassBg = C2D_Color32(r, g, b, 240);
 
-	C2D_DrawRectSolid(x, 0, 0.97f, MENU_WIDTH, 240, glassBg);
-	C2D_DrawRectSolid(x + MENU_WIDTH - 1, 0, 0.975f, 1, 240, C2D_Color32(255, 255, 255, 30));
+		C2D_DrawRectSolid(x, 0, 0.97f, MENU_WIDTH, 240, glassBg);
+		C2D_DrawRectSolid(x + MENU_WIDTH - 1, 0, 0.975f, 1, 240, C2D_Color32(255, 255, 255, 30));
+	}
 
 	if (state == State::OPEN || state == State::OPENING || state == State::CLOSING) {
-		float y = 8.0f;
+		float y = 6.0f;
 		for (size_t i = 0; i < items.size(); i++) {
 			drawMenuItem(i, y, alpha);
-			y += 29.0f;
+			y += 25.0f;
 		}
 
 		drawAccountCard(x, 240.0f - 52.0f, alpha);
@@ -452,24 +764,24 @@ void HamburgerMenu::render() {
 		std::string help = "\uE000: " + TR("common.delete") + "  \uE001: " + TR("common.cancel");
 		drawCenteredText(cy + ch - 22.0f, 0.997f, 0.4f, 0.4f, ScreenManager::colorError(), help, 400.0f);
 	} else if (state == State::STATUS_SELECTION) {
-		float popupW = 210.0f;
-		float popupH = 168.0f;
+		float popupW = 215.0f;
+		float popupH = 194.0f;
 		float popupX = (400.0f - popupW) / 2.0f;
 		float popupY = (240.0f - popupH) / 2.0f;
 
 		drawPopupBackground(popupX, popupY, popupW, popupH, 0.98f);
 
 		float padding = 8.0f;
-		drawText(popupX + padding, popupY + padding, 0.99f, 0.6f, 0.6f, ScreenManager::colorText(),
+		drawText(popupX + padding, popupY + padding, 0.99f, 0.55f, 0.55f, ScreenManager::colorText(),
 		         TR("menu.status_change"));
 
-		float itemStartDim = popupY + 34.0f;
-		for (int i = 0; i < 5; i++) {
-			float itemY = itemStartDim + i * 26.0f;
+		float itemStartDim = popupY + 32.0f;
+		for (int i = 0; i < 6; i++) {
+			float itemY = itemStartDim + i * 25.0f;
 			u32 color = ScreenManager::colorTextMuted();
 
 			bool isSelected = i == statusSelectionIndex;
-			drawPopupMenuItem(popupX + 5, itemY, popupW - 10, 24.0f, 0.985f, isSelected,
+			drawPopupMenuItem(popupX + 5, itemY, popupW - 10, 23.0f, 0.985f, isSelected,
 			                  ScreenManager::colorSelection());
 
 			if (isSelected) {
@@ -499,6 +811,10 @@ void HamburgerMenu::render() {
 				label = TR("status.custom");
 				iconPath = "romfs:/discord-icons/pencil.png";
 				break;
+			case 5:
+				label = TR("profile.edit");
+				iconPath = "romfs:/discord-icons/pencil.png";
+				break;
 			}
 
 			C3D_Tex *statTex = ImageManager::getInstance().getLocalImage(iconPath);
@@ -509,8 +825,93 @@ void HamburgerMenu::render() {
 				C2D_DrawImageAt(img, popupX + 12, itemY + 11 - (sSize / 2), 0.99f, nullptr, sSize / statTex->width,
 				                sSize / statTex->height);
 			}
-			drawText(popupX + 30, itemY + 3, 0.99f, 0.45f, 0.45f, color, label);
+			drawText(popupX + 30, itemY + 3, 0.99f, 0.44f, 0.44f, color, label);
 		}
+	} else if (state == State::QUICK_SWITCHER) {
+		float pw = 340.0f;
+		float ph = 216.0f;
+		float px = (400.0f - pw) / 2.0f;
+		float py = (240.0f - ph) / 2.0f;
+		drawPopupBackground(px, py, pw, ph, 0.98f);
+
+		std::string title = TR("menu.quick_switcher");
+		if (!quickQuery.empty()) {
+			title += ": \"" + quickQuery + "\"";
+		}
+		drawText(px + 10.0f, py + 8.0f, 0.99f, 0.48f, 0.48f, ScreenManager::colorText(),
+		         getTruncatedText(title, pw - 20.0f, 0.48f, 0.48f));
+
+		if (quickResults.empty()) {
+			drawCenteredText(py + 96.0f, 0.99f, 0.45f, 0.45f, ScreenManager::colorTextMuted(),
+			                 TR("quick_switcher.empty"), 400.0f);
+		} else {
+			const int maxVis = 6;
+			float startY = py + 32.0f;
+			int end = std::min((int)quickResults.size(), quickScroll + maxVis);
+			for (int i = quickScroll; i < end; ++i) {
+				float iy = startY + (i - quickScroll) * 26.0f;
+				bool sel = (i == quickIndex);
+				drawPopupMenuItem(px + 6.0f, iy, pw - 12.0f, 24.0f, 0.985f, sel, ScreenManager::colorSelection());
+				u32 mainCol = sel ? ScreenManager::colorWhite() : ScreenManager::colorText();
+				u32 subCol = sel ? C2D_Color32(230, 230, 240, 255) : ScreenManager::colorTextMuted();
+				drawRichText(px + 12.0f, iy + 3.0f, 0.99f, 0.42f, 0.42f, mainCol,
+				             getTruncatedRichText(quickResults[i].label, 195.0f, 0.42f, 0.42f));
+				std::string sub = getTruncatedText(quickResults[i].sublabel, 115.0f, 0.34f, 0.34f);
+				float sw = measureText(sub, 0.34f, 0.34f);
+				drawText(px + pw - 14.0f - sw, iy + 5.0f, 0.99f, 0.34f, 0.34f, subCol, sub);
+			}
+		}
+
+		drawText(px + 10.0f, py + ph - 20.0f, 0.99f, 0.38f, 0.38f, ScreenManager::colorTextMuted(),
+		         "\uE000: " + TR("common.select") + "   \uE003: " + TR("common.search") +
+		             "   \uE001: " + TR("common.close"));
+	} else if (state == State::EDIT_PROFILE) {
+		float pw = 250.0f;
+		float ph = 160.0f;
+		float px = (400.0f - pw) / 2.0f;
+		float py = (240.0f - ph) / 2.0f;
+		drawPopupBackground(px, py, pw, ph, 0.98f);
+
+		drawText(px + 10.0f, py + 8.0f, 0.99f, 0.52f, 0.52f, ScreenManager::colorText(), TR("profile.edit"));
+		const char *labels[4] = {"profile.edit_display_name", "profile.edit_bio", "profile.edit_pronouns",
+		                         "profile.upload_avatar"};
+		for (int i = 0; i < 4; ++i) {
+			float iy = py + 34.0f + i * 26.0f;
+			bool sel = (i == profileMenuIndex);
+			drawPopupMenuItem(px + 6.0f, iy, pw - 12.0f, 24.0f, 0.985f, sel, ScreenManager::colorSelection());
+			drawText(px + 14.0f, iy + 4.0f, 0.99f, 0.44f, 0.44f,
+			         sel ? ScreenManager::colorWhite() : ScreenManager::colorText(), TR(labels[i]));
+		}
+		drawText(px + 10.0f, py + ph - 20.0f, 0.99f, 0.38f, 0.38f, ScreenManager::colorTextMuted(),
+		         "\uE000: " + TR("common.select") + "   \uE001: " + TR("common.back"));
+	} else if (state == State::AVATAR_PICKER) {
+		float pw = 330.0f;
+		float ph = 212.0f;
+		float px = (400.0f - pw) / 2.0f;
+		float py = (240.0f - ph) / 2.0f;
+		drawPopupBackground(px, py, pw, ph, 0.98f);
+
+		drawText(px + 10.0f, py + 8.0f, 0.99f, 0.44f, 0.44f, ScreenManager::colorText(),
+		         getTruncatedText(avatarBrowserDir, pw - 20.0f, 0.44f, 0.44f));
+
+		if (avatarFiles.empty()) {
+			drawCenteredText(py + 96.0f, 0.99f, 0.44f, 0.44f, ScreenManager::colorTextMuted(), TR("files.empty"),
+			                 400.0f);
+		} else {
+			const int maxVis = 6;
+			int end = std::min((int)avatarFiles.size(), avatarFileScroll + maxVis);
+			for (int i = avatarFileScroll; i < end; ++i) {
+				float iy = py + 32.0f + (i - avatarFileScroll) * 26.0f;
+				bool sel = (i == avatarFileIndex);
+				drawPopupMenuItem(px + 6.0f, iy, pw - 12.0f, 24.0f, 0.985f, sel, ScreenManager::colorSelection());
+				u32 col = sel ? ScreenManager::colorWhite()
+				              : (avatarFiles[i].isDir ? ScreenManager::colorLink() : ScreenManager::colorText());
+				drawText(px + 12.0f, iy + 4.0f, 0.99f, 0.42f, 0.42f, col,
+				         getTruncatedText(avatarFiles[i].name, pw - 24.0f, 0.42f, 0.42f));
+			}
+		}
+		drawText(px + 10.0f, py + ph - 20.0f, 0.99f, 0.38f, 0.38f, ScreenManager::colorTextMuted(),
+		         "\uE000: " + TR("common.select") + "   \uE001: " + TR("common.back"));
 	}
 }
 
@@ -520,7 +921,7 @@ void HamburgerMenu::drawMenuItem(int index, float y, float alpha) {
 	u32 textColor = ScreenManager::colorText();
 	if (index == selectedIndex && !accountCardSelected) {
 		u32 highlight = ScreenManager::colorSelection();
-		drawRoundedRect(x + 8, y, 0.975f, MENU_WIDTH - 16, 26, 7.0f, highlight);
+		drawRoundedRect(x + 8, y, 0.975f, MENU_WIDTH - 16, 23, 6.0f, highlight);
 		textColor = ScreenManager::colorWhite();
 	} else {
 		u32 base = ScreenManager::colorText();
@@ -530,17 +931,17 @@ void HamburgerMenu::drawMenuItem(int index, float y, float alpha) {
 		textColor = C2D_Color32(r, g, b, (int)(255 * alpha));
 	}
 
-	drawText(x + 18.0f, y + 4.0f, 0.98f, 0.50f, 0.50f, textColor, items[index].label);
+	drawText(x + 18.0f, y + 3.0f, 0.98f, 0.46f, 0.46f, textColor, items[index].label);
 
 	if (items[index].type == MenuItemType::FRIENDS) {
 		int pending = Discord::DiscordClient::getInstance().getPendingIncomingFriendCount();
 		if (pending > 0) {
 			std::string badge = std::to_string(pending);
 			float bw = std::max(18.0f, measureText(badge, 0.36f, 0.36f) + 8.0f);
-			drawRoundedRect(x + MENU_WIDTH - 16.0f - bw, y + 4.0f, 0.985f, bw, 18.0f, 9.0f,
+			drawRoundedRect(x + MENU_WIDTH - 16.0f - bw, y + 3.0f, 0.985f, bw, 17.0f, 8.0f,
 			                ScreenManager::colorError());
 			float tw = measureText(badge, 0.36f, 0.36f);
-			drawText(x + MENU_WIDTH - 16.0f - bw + (bw - tw) / 2.0f, y + 6.0f, 0.99f, 0.36f, 0.36f,
+			drawText(x + MENU_WIDTH - 16.0f - bw + (bw - tw) / 2.0f, y + 5.0f, 0.99f, 0.36f, 0.36f,
 			         ScreenManager::colorWhite(), badge);
 		}
 	}

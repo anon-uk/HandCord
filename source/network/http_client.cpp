@@ -251,7 +251,7 @@ curl_slist *prepareTransfer(CURL *easy, const HttpRequest &request, HttpResponse
 	curl_easy_setopt(easy, CURLOPT_URL, request.url.c_str());
 	curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
 	curl_easy_setopt(easy, CURLOPT_TIMEOUT, request.timeoutSeconds);
-	curl_easy_setopt(easy, CURLOPT_FOLLOWLOCATION, request.attachmentPath.empty() ? 1L : 0L);
+	curl_easy_setopt(easy, CURLOPT_FOLLOWLOCATION, !request.hasAttachments() ? 1L : 0L);
 	curl_easy_setopt(easy, CURLOPT_MAXREDIRS, MAX_REDIRECTS);
 	curl_easy_setopt(easy, CURLOPT_TCP_KEEPALIVE, 1L);
 	curl_easy_setopt(easy, CURLOPT_TCP_KEEPIDLE, KEEPALIVE_IDLE_SECONDS);
@@ -274,7 +274,7 @@ curl_slist *prepareTransfer(CURL *easy, const HttpRequest &request, HttpResponse
 	} else if (method != "GET") {
 		curl_easy_setopt(easy, CURLOPT_CUSTOMREQUEST, method.c_str());
 	}
-	if (request.attachmentPath.empty() &&
+	if (!request.hasAttachments() &&
 	    (method == "POST" || method == "PATCH" || (method != "GET" && !request.body.empty()))) {
 		curl_easy_setopt(easy, CURLOPT_POSTFIELDS, request.body.c_str());
 		curl_easy_setopt(easy, CURLOPT_POSTFIELDSIZE, (long)request.body.length());
@@ -291,29 +291,48 @@ curl_slist *prepareTransfer(CURL *easy, const HttpRequest &request, HttpResponse
 }
 
 CURLcode prepareAttachment(CURL *easy, const HttpRequest &request, curl_mime *&mime) {
-	struct stat info {};
-	if (stat(request.attachmentPath.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) {
+	std::vector<std::string> paths = request.attachmentPaths;
+	if (paths.empty() && !request.attachmentPath.empty()) {
+		paths.push_back(request.attachmentPath);
+	}
+	if (paths.empty()) {
 		return CURLE_READ_ERROR;
 	}
-	if (info.st_size > MAX_ATTACHMENT_BYTES) {
-		return CURLE_FILESIZE_EXCEEDED;
+	long long totalBytes = 0;
+	for (const auto &p : paths) {
+		struct stat info {};
+		if (stat(p.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) {
+			return CURLE_READ_ERROR;
+		}
+		totalBytes += info.st_size;
+		if (info.st_size > MAX_ATTACHMENT_BYTES || totalBytes > MAX_ATTACHMENT_BYTES) {
+			return CURLE_FILESIZE_EXCEEDED;
+		}
 	}
 
 	mime = curl_mime_init(easy);
 	curl_mimepart *payload = mime ? curl_mime_addpart(mime) : nullptr;
-	curl_mimepart *file = payload ? curl_mime_addpart(mime) : nullptr;
-	if (!file) {
+	if (!payload) {
 		return CURLE_OUT_OF_MEMORY;
-	}
-	CURLcode result = curl_mime_filedata(file, request.attachmentPath.c_str());
-	if (result != CURLE_OK) {
-		return result;
 	}
 	if (curl_mime_name(payload, "payload_json") != CURLE_OK ||
 	    curl_mime_data(payload, request.body.data(), request.body.size()) != CURLE_OK ||
-	    curl_mime_type(payload, "application/json") != CURLE_OK ||
-	    curl_mime_name(file, "files[0]") != CURLE_OK) {
+	    curl_mime_type(payload, "application/json") != CURLE_OK) {
 		return CURLE_OUT_OF_MEMORY;
+	}
+	for (size_t i = 0; i < paths.size(); i++) {
+		curl_mimepart *file = curl_mime_addpart(mime);
+		if (!file) {
+			return CURLE_OUT_OF_MEMORY;
+		}
+		CURLcode result = curl_mime_filedata(file, paths[i].c_str());
+		if (result != CURLE_OK) {
+			return result;
+		}
+		std::string field = "files[" + std::to_string(i) + "]";
+		if (curl_mime_name(file, field.c_str()) != CURLE_OK) {
+			return CURLE_OUT_OF_MEMORY;
+		}
 	}
 	return curl_easy_setopt(easy, CURLOPT_MIMEPOST, mime);
 }

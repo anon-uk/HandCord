@@ -2,10 +2,15 @@
 #define MESSAGE_SCREEN_H
 
 #include "discord/types.h"
-#include "ui/screen_manager.h"
+#include "discord/voice_capture.h"
+#include "ui/camera_capture.h"
 #include "ui/emoji_picker.h"
-#include "ui/media_player.h"
+#include "ui/image_viewer.h"
 #include "ui/markdown_renderer.h"
+#include "ui/media_player.h"
+#include "ui/screen_manager.h"
+#include "utils/ogg_opus_writer.h"
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -202,7 +207,13 @@ class MessageScreen : public Screen {
 		MENTIONS,
 		CHANNELS,
 		POLL_CREATOR,
-		PROFILE
+		PROFILE,
+		SLASH_COMMANDS,
+		VOICE_RECORD,
+		REACTIONS,
+		GROUP_MEMBERS,
+		GROUP_ADD_MEMBER,
+		MEMBER_ROLES
 	};
 	struct MediaItem {
 		std::string label;
@@ -250,6 +261,42 @@ class MessageScreen : public Screen {
 	bool profileActionPending = false;
 	std::string pendingJumpMessageId;
 
+	// v1.1.0 Feature states
+	bool nsfwGateActive = false;
+	int channelSlowmodeSeconds = 0;
+	bool viewingOldHistory = false;
+	std::string draftText;
+
+	// Multi-file upload queue (up to 4 files)
+	std::vector<std::string> queuedUploadPaths;
+
+	// GIF Trending & Favorites tab
+	bool gifFavoritesTab = false;
+	std::vector<MediaItem> cachedRemoteGifs;
+
+	// Slash Commands
+	std::vector<Discord::ApplicationCommand> slashCommands;
+
+	// Voice Message Recorder
+	std::unique_ptr<Discord::VoiceCapture> voiceRecorder;
+	std::unique_ptr<Utils::OggOpus::Writer> voiceOggWriter;
+	bool voiceRecording = false;
+	bool voiceRecordedReady = false;
+	uint64_t voiceRecordStartMs = 0;
+	double voiceRecordDuration = 0.0;
+	std::vector<uint8_t> voiceRecordPeaks;
+	std::vector<uint8_t> voiceRecordOgg;
+	std::string voiceRecordWaveform;
+
+	// Reactions viewer ("Who Reacted")
+	std::string reactionTargetMsgId;
+	std::vector<Discord::Reaction> reactionTargetList;
+	int reactionTabIndex = 0;
+
+	// Overlays: Fullscreen Image Viewer & 3DS Camera Capture
+	std::unique_ptr<ImageViewer> imageViewer;
+	std::unique_ptr<CameraCapture> cameraCapture;
+
 	bool canOpenComposer() const;
 	void openComposer();
 	void openChannelTools();
@@ -262,6 +309,21 @@ class MessageScreen : public Screen {
 	void openPollCreator();
 	void rebuildPollCreatorItems();
 	void openUserProfile(const Discord::User &user);
+	void openSlashCommands();
+	void executeSlashCommand(const Discord::ApplicationCommand &cmd, std::unique_lock<std::recursive_mutex> &lock);
+	void openVoiceRecorder();
+	void stopVoiceRecording(bool keepAudio);
+	void updateVoiceRecorder();
+	void sendRecordedVoiceMessage();
+	void openReactionsViewer(const Discord::Message &msg);
+	void loadReactionUsersTab(int tabIdx);
+	void openGroupMembers();
+	void openGroupAddMember();
+	void openMemberRoles(const Discord::User &user);
+	void jumpToPresent();
+	void openCameraCapture();
+	bool openFirstImageInViewer(const Discord::Message &msg);
+	bool saveFirstAttachmentToSd(const Discord::Message &msg);
 	void jumpToMessage(const std::string &targetChannelId, const std::string &targetMessageId);
 	void openEmojiPicker(bool composing, bool serverTab = false);
 	void chooseExpressionGuild();
@@ -279,17 +341,24 @@ class MessageScreen : public Screen {
 		std::vector<Discord::Sticker> stickers;
 	};
 	std::shared_ptr<GuildExpressions> guildExpressions;
+	void openGifPicker();
 	void openGifSearch(std::unique_lock<std::recursive_mutex> &lock);
+	void loadFavoriteGifItems();
 	void browseFiles(const std::string &directory);
 	void updateMedia(u32 kDown, u32 kHeld, std::unique_lock<std::recursive_mutex> &lock);
 	void renderMedia();
 	void selectMediaItem(const MediaItem &item, std::unique_lock<std::recursive_mutex> &lock);
 	void uploadFile(const std::string &path, const std::string &name, std::unique_lock<std::recursive_mutex> &lock);
+	void uploadFiles(const std::vector<std::string> &paths, std::unique_lock<std::recursive_mutex> &lock);
 	void finishUpload();
 	std::vector<MediaItem> playableMedia(const Discord::Message &msg) const;
 	bool openMessageMedia(const Discord::Message &msg);
 	std::unique_ptr<MediaPlayer> mediaPlayer;
 	void sendComposedMessage(const std::string &content, const Discord::Sticker *sticker = nullptr);
+	int slowmodeRemainingSeconds() const;
+	static std::string extractInviteCodeFromContent(const std::string &content);
+	float drawInviteCard(const std::string &code, float x, float y, float maxWidth);
+	float drawVoiceMessageCard(const Discord::Attachment &att, float x, float y, float maxWidth);
 
 	void renderMenu();
 	std::unordered_set<std::string> getVisibleTwemojis();
